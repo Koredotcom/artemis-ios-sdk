@@ -612,9 +612,10 @@ struct MessageBubble: View {
             && templateRegistry?.registeredTypes.contains(RichTemplateTypes.actions) != true
     }
     private var hasBubbleContent: Bool {
-        !separatesActions || !message.content.isEmpty || message.richContent != nil || !attachments.isEmpty
+        !message.content.templateTrimmed.isEmpty || message.richContent != nil || !attachments.isEmpty
             || (showAgentLinks && message.agentLink != nil) || (showCitations && !message.citations.isEmpty)
-            || message.messageSource?["system"]?.value as? String == "integration"
+            || (!separatesActions && message.actions?.hasElements == true)
+            || (message.messageSource?["system"]?.value as? String == "integration" && !isAgentTransferMessage)
             || templateRegistry?.renderers(for: message).isEmpty == false
     }
     private var suppressedTemplateTypes: Set<String> {
@@ -657,6 +658,7 @@ struct MessageBubble: View {
                         )
                         .simultaneousGesture(TapGesture().onEnded { timestampInteracting.toggle() })
                 }
+                .transition(.opacity)
                 .frame(width: rowWidth, alignment: isUser ? .trailing : .leading)
             }
             if separatesActions, let actions = message.actions {
@@ -694,6 +696,7 @@ struct MessageBubble: View {
         }
         .frame(width: rowWidth, alignment: isUser ? .trailing : .leading)
         .onHover { timestampInteracting = $0 }
+        .animation(.easeInOut(duration: 0.15), value: hasBubbleContent)
         .accessibilityElement(children: .contain)
         .accessibilityAction(named: Text(strings("Show timestamp"))) { timestampInteracting.toggle() }
     }
