@@ -35,15 +35,6 @@ public struct AgentChatView: View {
         @State private var safariPresentation: ChatSafariPresentation?
     #endif
     private var strings: ChatStrings { options.strings ?? model.strings }
-    private var isOfflineConnectionError: Bool {
-        guard let message = model.errorMessage?.lowercased() else { return false }
-        let describesNetworkFailure = message.contains("internet") || message.contains("network")
-        let describesUnavailableConnection =
-            message.contains("offline") || message.contains("not connected")
-            || message.contains("unavailable") || message.contains("unreachable")
-            || message.contains("connection was lost")
-        return describesNetworkFailure && describesUnavailableConnection
-    }
     private let title: String
     private let fonts: ChatFonts?
     private let headerBuilder: ChatHeaderBuilder?
@@ -243,16 +234,6 @@ public struct AgentChatView: View {
         #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
         #endif
-        .alert(
-            strings("Chat error"),
-            isPresented: Binding(
-                get: { model.errorMessage != nil && !isOfflineConnectionError },
-                set: { if !$0 { model.errorMessage = nil } })
-        ) {
-            Button(strings("OK")) { model.errorMessage = nil }
-        } message: {
-            Text(model.errorMessage ?? "")
-        }
         .confirmationDialog("", isPresented: $showAttachmentOptions, titleVisibility: .visible) {
             #if os(iOS)
                 Button(strings("Camera")) {
