@@ -15,6 +15,7 @@ struct CarouselRichTemplate: View {
     let renderId: String?
     var context: RichTemplateContext? = nil
     @State private var localSelectedCardIndex: Int?
+    @State private var localSelectedButtonID: String?
     @State private var error: String?
     @State private var maxCardHeight: CGFloat = 0
     @Environment(\.openURL) private var openURL
@@ -38,7 +39,6 @@ struct CarouselRichTemplate: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(alignment: .top, spacing: 12) {
                     ForEach(Array(carousel.cards.enumerated()), id: \.offset) { cardIndex, card in
-                        let isSelectedCard = effectiveSelectedCardIndex == cardIndex
                         VStack(alignment: .leading, spacing: 0) {
                             if let image = card.imageURL, let url = URL(string: image) {
                                 TemplateRemoteImage(url: url) { loaded in
@@ -70,12 +70,15 @@ struct CarouselRichTemplate: View {
                                         Link("Open", destination: url).outlinedPill(accentColor: accentColor)
                                     }
                                     ForEach(Array(card.buttons.enumerated()), id: \.offset) { _, button in
+                                        let isSelectedButton = localSelectedButtonID == button.id
+                                            || submittedActionIds.contains(button.id)
                                         Button(button.label) {
                                             if let raw = button.url, let url = URL(string: raw), url.isHTTP {
                                                 openURL(url)
                                             } else {
                                                 guard effectiveSelectedCardIndex == nil else { return }
                                                 localSelectedCardIndex = cardIndex
+                                                localSelectedButtonID = button.id
                                                 error = nil
                                                 let displayFallback = button.value.flatMap { $0.isEmpty ? nil : $0 }
                                                     ?? button.id
@@ -92,6 +95,7 @@ struct CarouselRichTemplate: View {
                                                         }
                                                     } catch {
                                                         localSelectedCardIndex = nil
+                                                        localSelectedButtonID = nil
                                                         self.error = strings("Action could not be sent. Please retry.")
                                                     }
                                                 }
@@ -100,10 +104,13 @@ struct CarouselRichTemplate: View {
                                         .buttonStyle(
                                             OutlinedPillButtonStyle(
                                                 accentColor: accentColor,
+                                                isSelected: isSelectedButton,
                                                 expandsToFullWidth: false,
                                                 horizontalPadding: 12,
                                                 minHeight: 34)
                                         )
+                                        .opacity(isSelectedButton ? 0.5 : 1)
+                                        .animation(.easeInOut(duration: 0.15), value: isSelectedButton)
                                     }
                                 }
                             }
@@ -122,8 +129,6 @@ struct CarouselRichTemplate: View {
                             }
                         }
                         .disabled(effectiveSelectedCardIndex != nil)
-                        .opacity(isSelectedCard ? 0.5 : 1)
-                        .animation(.easeInOut(duration: 0.15), value: isSelectedCard)
                     }
                 }
                 .padding(.vertical, 2)
@@ -143,10 +148,13 @@ struct CarouselRichTemplate: View {
     }
 
     private var submittedCardIndex: Int? {
-        let submittedIds = Set(context?.submittedActionIds ?? [])
         return carousel.cards.firstIndex { card in
-            card.buttons.contains { submittedIds.contains($0.id) }
+            card.buttons.contains { submittedActionIds.contains($0.id) }
         }
+    }
+
+    private var submittedActionIds: Set<String> {
+        Set(context?.submittedActionIds ?? [])
     }
 
     private var effectiveSelectedCardIndex: Int? {
