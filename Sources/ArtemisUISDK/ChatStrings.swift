@@ -73,6 +73,7 @@ public struct ChatStrings: Sendable, Equatable {
         "The human agent has disconnected. You are now back with the AI assistant.":
             "The human agent has disconnected. You are now back with the AI assistant.",
         "Speak your message": "Speak your message",
+        "Speak now": "Speak now",
         "Stop and add text": "Stop and add text",
         "Cancel voice input": "Cancel voice input",
         "Dismiss voice input message": "Dismiss voice input message",

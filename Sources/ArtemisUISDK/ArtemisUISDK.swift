@@ -63,6 +63,7 @@ public struct ChatFooterContext {
     public let dictationPartialText: String
     public let dictationNotice: String?
     public let dictationWarning: Bool
+    public let dictationElapsedSeconds: Int
     public let onStartDictation: (() -> Void)?
     public let onStopDictation: (() -> Void)?
     public let onCancelDictation: (() -> Void)?
@@ -74,6 +75,7 @@ public struct ChatFooterContext {
         pendingAttachments: [ChatAttachment] = [], dictationAvailable: Bool = false,
         dictationStatus: ChatDictationStatus = .idle, dictationPartialText: String = "",
         dictationNotice: String? = nil, dictationWarning: Bool = false,
+        dictationElapsedSeconds: Int = 0,
         onStartDictation: (() -> Void)? = nil, onStopDictation: (() -> Void)? = nil,
         onCancelDictation: (() -> Void)? = nil, onDismissDictationNotice: (() -> Void)? = nil
     ) {
@@ -93,6 +95,7 @@ public struct ChatFooterContext {
         self.dictationPartialText = dictationPartialText
         self.dictationNotice = dictationNotice
         self.dictationWarning = dictationWarning
+        self.dictationElapsedSeconds = dictationElapsedSeconds
         self.onStartDictation = onStartDictation
         self.onStopDictation = onStopDictation
         self.onCancelDictation = onCancelDictation
@@ -506,6 +509,7 @@ public enum AgentChatUI {
     @Published public private(set) var dictationPartialText = ""
     @Published public private(set) var dictationNotice: String?
     @Published public private(set) var dictationWarning = false
+    @Published public private(set) var dictationElapsedSeconds = 0
     @Published public internal(set) var pendingAttachments: [ChatAttachment] = []
     @Published public internal(set) var attachmentDrafts: [AttachmentDraft] = []
     @Published public internal(set) var isUploadingAttachment = false
@@ -533,6 +537,8 @@ public enum AgentChatUI {
         private var dictationFinalTimeoutTask: Task<Void, Never>?
         private var dictationWarningTask: Task<Void, Never>?
         private var dictationLimitTask: Task<Void, Never>?
+        private var dictationElapsedTask: Task<Void, Never>?
+        private var dictationStartedAt: Date?
         private var dictationRequestId: String?
         private var dictationId: String?
         private var dictationSequence = 0
@@ -1078,6 +1084,8 @@ public enum AgentChatUI {
             dictationPartialText = ""
             dictationNotice = nil
             dictationWarning = false
+            dictationElapsedSeconds = 0
+            dictationStartedAt = nil
             dictationStatus = .starting
             dictationCapture = capture
 
@@ -1126,6 +1134,8 @@ public enum AgentChatUI {
             dictationCapture?.stop()
             dictationAudioDrainTask?.cancel()
             dictationAudioDrainTask = nil
+            dictationElapsedTask?.cancel()
+            dictationElapsedTask = nil
             flushCapturedDictationFrames()
             guard dictationRequestId != nil else { return }
             dictationStopRequested = true
@@ -1290,6 +1300,17 @@ public enum AgentChatUI {
                     return
                 }
                 dictationStatus = .listening
+                dictationStartedAt = Date()
+                dictationElapsedTask?.cancel()
+                dictationElapsedTask = Task { @MainActor [weak self] in
+                    while !Task.isCancelled {
+                        do { try await Task.sleep(nanoseconds: 1_000_000_000) } catch { return }
+                        guard let self, let startedAt = self.dictationStartedAt,
+                            self.dictationId == dictationId
+                        else { return }
+                        self.dictationElapsedSeconds = max(0, Int(Date().timeIntervalSince(startedAt)))
+                    }
+                }
                 let safeDuration = min(60_000, max(1_000, maxDurationMs))
                 let safeWarningTime = min(max(0, warnAtMs), safeDuration)
                 dictationWarningTask?.cancel()
@@ -1362,6 +1383,9 @@ public enum AgentChatUI {
             dictationWarningTask = nil
             dictationLimitTask?.cancel()
             dictationLimitTask = nil
+            dictationElapsedTask?.cancel()
+            dictationElapsedTask = nil
+            dictationStartedAt = nil
             if stopCapture { dictationCapture?.stop() }
             dictationCapture = nil
             dictationRequestId = nil
@@ -1372,6 +1396,7 @@ public enum AgentChatUI {
             dictationStartSent = false
             dictationStopRequested = false
             dictationWarning = false
+            dictationElapsedSeconds = 0
             dictationPartialText = ""
             dictationStatus = .idle
         }
