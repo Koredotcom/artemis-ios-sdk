@@ -19,7 +19,7 @@
 	<key>NSCameraUsageDescription</key>
 	<string>Use the camera for video calls and to add photos to your conversation.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Use the microphone to talk with a human agent during audio and video calls.</string>
+	<string>Use the microphone for chat dictation and audio or video calls.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

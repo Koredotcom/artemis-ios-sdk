@@ -285,12 +285,18 @@ public struct AgentChatView: View {
             model.start()
         }
         .onDisappear {
-            if handle?.isMinimized != true, !model.presentation.isVideoFullscreenPresented {
+            if handle?.isMinimized == true {
+                model.cancelDictation()
+            } else if !model.presentation.isVideoFullscreenPresented {
                 model.stop()
             }
         }
         .onChange(of: scenePhase) { phase in
-            if phase == .active { model.refreshAfterForeground() }
+            if phase == .active {
+                model.refreshAfterForeground()
+            } else if phase == .background {
+                model.cancelDictation()
+            }
         }
         .onChange(of: colorScheme) { model.updateAppearance(isDark: $0 == .dark) }
         .onChange(of: options.appearance) {
@@ -403,7 +409,16 @@ public struct AgentChatView: View {
                     placeholder: model.placeholder, theme: model.theme, onSend: model.sendComposedText,
                     onAttach: model.attachmentsAllowed && !model.isSending ? { showAttachmentOptions = true } : nil,
                     canSend: model.canSend,
-                    isUploading: model.isUploadingAttachment, pendingAttachments: model.pendingAttachments))
+                    isUploading: model.isUploadingAttachment, pendingAttachments: model.pendingAttachments,
+                    dictationAvailable: model.chatSpeechDictationAvailable,
+                    dictationStatus: model.dictationStatus,
+                    dictationPartialText: model.dictationPartialText,
+                    dictationNotice: model.dictationNotice,
+                    dictationWarning: model.dictationWarning,
+                    onStartDictation: model.startDictation,
+                    onStopDictation: model.stopDictation,
+                    onCancelDictation: model.cancelDictation,
+                    onDismissDictationNotice: model.dismissDictationNotice))
         } else {
             ChatFooterView(
                 text: $model.composeText,
@@ -411,7 +426,16 @@ public struct AgentChatView: View {
                 canSend: model.canSend, placeholder: model.placeholder, font: fonts?.family,
                 theme: model.theme,
                 onSend: model.sendComposedText, onAttach: { showAttachmentOptions = true },
-                showAttachment: model.attachmentsAllowed, canAttach: !model.isSending)
+                showAttachment: model.attachmentsAllowed, canAttach: !model.isSending,
+                dictationAvailable: model.chatSpeechDictationAvailable,
+                dictationStatus: model.dictationStatus,
+                dictationPartialText: model.dictationPartialText,
+                dictationNotice: model.dictationNotice,
+                dictationWarning: model.dictationWarning,
+                onStartDictation: model.startDictation,
+                onStopDictation: model.stopDictation,
+                onCancelDictation: model.cancelDictation,
+                onDismissDictationNotice: model.dismissDictationNotice)
         }
     }
     @ViewBuilder private var attachmentTray: some View {

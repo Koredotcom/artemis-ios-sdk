@@ -2,11 +2,15 @@ import Foundation
 
 @MainActor protocol ChatClientDelegate: AnyObject {
     func chatClient(_ client: ChatClient, didReceive event: ChatEvent)
+    func chatClient(_ client: ChatClient, didReceive chatSpeechEvent: ChatSpeechEvent)
+    func chatClient(_ client: ChatClient, didReceive chatSpeechAvailability: ChatSpeechAvailability)
     func chatClient(_ client: ChatClient, didReceive contactCenterEvent: ContactCenterEvent)
     func chatClient(_ client: ChatClient, didFailHistoryHydration error: Error)
 }
 
 extension ChatClientDelegate {
+    func chatClient(_ client: ChatClient, didReceive chatSpeechEvent: ChatSpeechEvent) {}
+    func chatClient(_ client: ChatClient, didReceive chatSpeechAvailability: ChatSpeechAvailability) {}
     func chatClient(_ client: ChatClient, didReceive contactCenterEvent: ContactCenterEvent) {}
 }
 
@@ -23,6 +27,7 @@ extension ChatClientDelegate {
     private var historyRefreshRequested = false
     private var historyGeneration = 0
     private var currentSessionId: String?
+    private var chatSpeechAvailability = ChatSpeechAvailability(dictation: false, readAloud: false)
     private var redaction = false
     private var parkedRenders: [String: (String, Bool)] = [:]
     private var cancelled: [String] = []
@@ -51,6 +56,7 @@ extension ChatClientDelegate {
     var customDataSnapshot: [String: AnySendable] { customData.mapValues(AnySendable.init) }
     func updateCustomData(_ data: [String: Any]) { customData.merge(data) { _, new in new } }
     func clearCustomData() { customData.removeAll() }
+    func getChatSpeechAvailability() -> ChatSpeechAvailability { chatSpeechAvailability }
     func getMessages() -> [Message] { messages }
     func clearPending() {}  // Never replay a potentially accepted turn after reconnect.
     func resendPending() {}
@@ -260,6 +266,8 @@ extension ChatClientDelegate {
         }
         setTyping(false)
         setAgentTyping(false)
+        chatSpeechAvailability = ChatSpeechAvailability(dictation: false, readAloud: false)
+        delegate?.chatClient(self, didReceive: chatSpeechAvailability)
         activityText = nil
         emit(.activity(text: nil))
     }
@@ -295,6 +303,9 @@ extension ChatClientDelegate {
                 emit(.agentTransferChanged(.none))
             }
             currentSessionId = session
+            chatSpeechAvailability = ChatSpeechNormalizer.availability(
+                (raw["capabilities"] as? [String: Any])?["chatSpeech"])
+            delegate?.chatClient(self, didReceive: chatSpeechAvailability)
             redaction =
                 (raw["capabilities"] as? [String: Any])?["liveUserInputRedaction"] as? Bool == true
             activeResponse = nil
@@ -310,6 +321,10 @@ extension ChatClientDelegate {
                 pending: initial["pending"] as? Bool ?? (initialStatus == "pending" || initial["expected"] as? Bool == true),
                 rendered: initial["rendered"] as? Bool ?? (initialStatus == "rendered"),
                 failed: initial["failed"] as? Bool ?? (initialStatus == "failed")))
+        case "dictation_started", "dictation_partial", "dictation_final", "dictation_error":
+            if let event = ChatSpeechNormalizer.event(message) {
+                delegate?.chatClient(self, didReceive: event)
+            }
         case "response_start":
             guard let id, !cancelled.contains(id) else { return }
             activeResponse = id
@@ -448,6 +463,11 @@ extension ChatClientDelegate {
                             ?? "The assistant could not complete the response")))
         default: break
         }
+    }
+
+    func sendChatSpeechMessage(_ message: ChatSpeechClientMessage) throws {
+        guard sessionManager.isConnected() else { throw ChatClientError.notConnected }
+        try sessionManager.send(.raw(message.payload))
     }
 
     private func applyRender(id: String, text: String, withheld: Bool) {

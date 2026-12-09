@@ -41,6 +41,13 @@ public struct ChatHeaderContext {
 }
 public typealias ChatHeaderBuilder = @MainActor (ChatHeaderContext) -> AnyView
 
+public enum ChatDictationStatus: String, Sendable, Equatable {
+    case idle
+    case starting
+    case listening
+    case stopping
+}
+
 public struct ChatFooterContext {
     public let text: Binding<String>
     public let enabled: Bool
@@ -51,11 +58,24 @@ public struct ChatFooterContext {
     public let canSend: Bool
     public let isUploading: Bool
     public let pendingAttachments: [ChatAttachment]
+    public let dictationAvailable: Bool
+    public let dictationStatus: ChatDictationStatus
+    public let dictationPartialText: String
+    public let dictationNotice: String?
+    public let dictationWarning: Bool
+    public let onStartDictation: (() -> Void)?
+    public let onStopDictation: (() -> Void)?
+    public let onCancelDictation: (() -> Void)?
+    public let onDismissDictationNotice: (() -> Void)?
     public init(
         text: Binding<String>, enabled: Bool, placeholder: String, theme: ChatTheme?,
         onSend: @escaping () -> Void,
         onAttach: (() -> Void)? = nil, canSend: Bool? = nil, isUploading: Bool = false,
-        pendingAttachments: [ChatAttachment] = []
+        pendingAttachments: [ChatAttachment] = [], dictationAvailable: Bool = false,
+        dictationStatus: ChatDictationStatus = .idle, dictationPartialText: String = "",
+        dictationNotice: String? = nil, dictationWarning: Bool = false,
+        onStartDictation: (() -> Void)? = nil, onStopDictation: (() -> Void)? = nil,
+        onCancelDictation: (() -> Void)? = nil, onDismissDictationNotice: (() -> Void)? = nil
     ) {
         self.text = text
         self.enabled = enabled
@@ -68,6 +88,15 @@ public struct ChatFooterContext {
             ?? (enabled && !text.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         self.isUploading = isUploading
         self.pendingAttachments = pendingAttachments
+        self.dictationAvailable = dictationAvailable
+        self.dictationStatus = dictationStatus
+        self.dictationPartialText = dictationPartialText
+        self.dictationNotice = dictationNotice
+        self.dictationWarning = dictationWarning
+        self.onStartDictation = onStartDictation
+        self.onStopDictation = onStopDictation
+        self.onCancelDictation = onCancelDictation
+        self.onDismissDictationNotice = onDismissDictationNotice
     }
 }
 public typealias ChatFooterBuilder = @MainActor (ChatFooterContext) -> AnyView
@@ -472,6 +501,11 @@ public enum AgentChatUI {
     }
     @Published public var errorMessage: String?
     @Published public var composeText = ""
+    @Published public private(set) var chatSpeechDictationAvailable = false
+    @Published public private(set) var dictationStatus: ChatDictationStatus = .idle
+    @Published public private(set) var dictationPartialText = ""
+    @Published public private(set) var dictationNotice: String?
+    @Published public private(set) var dictationWarning = false
     @Published public internal(set) var pendingAttachments: [ChatAttachment] = []
     @Published public internal(set) var attachmentDrafts: [AttachmentDraft] = []
     @Published public internal(set) var isUploadingAttachment = false
@@ -490,6 +524,25 @@ public enum AgentChatUI {
     private var presenceTask: Task<Void, Never>?
     private var sdkCancellable: AnyCancellable?
     private var chatCancellable: AnyCancellable?
+    private var chatSpeechCancellable: AnyCancellable?
+    private var chatSpeechAvailabilityCancellable: AnyCancellable?
+    #if os(iOS)
+        private var dictationCapture: ChatSpeechAudioCapture?
+        private var dictationAudioDrainTask: Task<Void, Never>?
+        private var dictationStartTimeoutTask: Task<Void, Never>?
+        private var dictationFinalTimeoutTask: Task<Void, Never>?
+        private var dictationWarningTask: Task<Void, Never>?
+        private var dictationLimitTask: Task<Void, Never>?
+        private var dictationRequestId: String?
+        private var dictationId: String?
+        private var dictationSequence = 0
+        private var lastDictationPartialSequence = -1
+        private var pendingDictationFrames: [String] = []
+        private var orphanDictationRequests: [String] = []
+        private var dictationStartSent = false
+        private var dictationStopRequested = false
+        private var dictationDisabledForSession = false
+    #endif
     #if os(iOS)
         private var contactCenterCancellable: AnyCancellable?
         private var networkPathMonitor: NWPathMonitor?
@@ -679,6 +732,7 @@ public enum AgentChatUI {
                 }
 
             case .incomingCall(let call):
+                cancelDictation()
                 guard contactCenterEnabled else { return }
                 if let existing = contactCenterCall, contactCenterCallStatus != .idle,
                     existing.callId != call.callId
@@ -957,6 +1011,14 @@ public enum AgentChatUI {
             sdkCancellable = created.sdkEvents.sink { [weak self] event in self?.handle(event) }
             chatCancellable = created.chatEvents.sink { [weak self] event in self?.handle(event) }
             #if os(iOS)
+                chatSpeechCancellable = created.chatSpeechEvents.sink { [weak self] event in
+                    self?.handleChatSpeechEvent(event)
+                }
+            #endif
+            chatSpeechAvailabilityCancellable = created.chatSpeechAvailability.sink { [weak self] availability in
+                self?.handleChatSpeechAvailability(availability)
+            }
+            #if os(iOS)
                 contactCenterCancellable = created.contactCenterEvents.sink { [weak self] event in
                     self?.handleContactCenterEvent(event)
                 }
@@ -995,7 +1057,110 @@ public enum AgentChatUI {
         composeText = text
         sendComposedText()
     }
+
+    /// Begin Runtime-backed dictation when the connected session advertises it.
+    public func startDictation() {
+        #if os(iOS)
+            guard chatSpeechDictationAvailable, !dictationDisabledForSession,
+                dictationStatus == .idle, status == .connected,
+                contactCenterCall == nil, let sdk, sdk.isConnected()
+            else { return }
+
+            let requestId = UUID().uuidString
+            let capture = ChatSpeechAudioCapture()
+            dictationRequestId = requestId
+            dictationId = nil
+            dictationSequence = 0
+            lastDictationPartialSequence = -1
+            pendingDictationFrames.removeAll()
+            dictationStartSent = false
+            dictationStopRequested = false
+            dictationPartialText = ""
+            dictationNotice = nil
+            dictationWarning = false
+            dictationStatus = .starting
+            dictationCapture = capture
+
+            Task { @MainActor [weak self, weak sdk, weak capture] in
+                guard let self, let sdk, let capture else { return }
+                do {
+                    try await capture.start()
+                    guard self.dictationRequestId == requestId, self.sdk === sdk else {
+                        capture.stop()
+                        return
+                    }
+                    try sdk.sendChatSpeechMessage(.dictationStart(requestId: requestId))
+                    self.dictationStartSent = true
+                    self.startDictationFrameDrain(requestId: requestId)
+                    self.dictationStartTimeoutTask?.cancel()
+                    self.dictationStartTimeoutTask = Task { @MainActor [weak self] in
+                        do { try await Task.sleep(nanoseconds: 10_000_000_000) } catch { return }
+                        guard let self, self.dictationRequestId == requestId, self.dictationId == nil else {
+                            return
+                        }
+                        self.rememberOrphanDictationRequest(requestId)
+                        self.finishDictation(stopCapture: true)
+                        self.dictationNotice = self.strings("Voice input timed out. Please try again.")
+                    }
+                } catch {
+                    guard self.dictationRequestId == requestId else { return }
+                    self.finishDictation(stopCapture: true)
+                    if error is ChatSpeechCaptureError {
+                        self.dictationNotice = self.strings(error.localizedDescription)
+                    } else {
+                        self.dictationNotice = self.strings("Voice input could not start. Please type your message.")
+                    }
+                }
+            }
+        #endif
+    }
+
+    /// Stop recording and add the Runtime's final transcript to the composer.
+    public func stopDictation() {
+        #if os(iOS)
+            guard dictationStatus == .starting || dictationStatus == .listening else { return }
+            guard dictationStartSent else {
+                cancelDictation()
+                return
+            }
+            dictationCapture?.stop()
+            dictationAudioDrainTask?.cancel()
+            dictationAudioDrainTask = nil
+            flushCapturedDictationFrames()
+            guard dictationRequestId != nil else { return }
+            dictationStopRequested = true
+            dictationStatus = .stopping
+            if let dictationId { sendDictationStop(dictationId) }
+        #endif
+    }
+
+    /// Cancel dictation and leave the composer text unchanged.
+    public func cancelDictation() {
+        #if os(iOS)
+            guard dictationStatus != .idle else { return }
+            let requestId = dictationRequestId
+            let activeDictationId = dictationId
+            let shouldRememberRequest = dictationStartSent && activeDictationId == nil
+            finishDictation(stopCapture: true)
+            if let activeDictationId {
+                try? sdk?.sendChatSpeechMessage(.dictationCancel(dictationId: activeDictationId))
+            } else if shouldRememberRequest, let requestId {
+                rememberOrphanDictationRequest(requestId)
+            }
+        #endif
+    }
+
+    public func dismissDictationNotice() {
+        dictationNotice = nil
+    }
+
     public func sendComposedText() {
+        #if os(iOS)
+            if dictationStatus != .idle {
+                stopDictation()
+                return
+            }
+        #endif
         guard canSend, let sdk else { return }
         let sentDraft = composeText
         let text = sentDraft.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1042,6 +1207,203 @@ public enum AgentChatUI {
             }
         }
     }
+
+    #if os(iOS)
+        private func startDictationFrameDrain(requestId: String) {
+            dictationAudioDrainTask?.cancel()
+            dictationAudioDrainTask = Task { @MainActor [weak self] in
+                while !Task.isCancelled {
+                    do { try await Task.sleep(nanoseconds: 100_000_000) } catch { return }
+                    guard let self, self.dictationRequestId == requestId else { return }
+                    self.flushCapturedDictationFrames()
+                }
+            }
+        }
+
+        private func flushCapturedDictationFrames() {
+            guard let capture = dictationCapture else { return }
+            let frames = capture.drainFrames()
+            guard !frames.isEmpty else { return }
+            for frame in frames {
+                guard dictationStatus != .idle else { return }
+                guard let dictationId else {
+                    pendingDictationFrames.append(frame)
+                    if pendingDictationFrames.count > 20 { pendingDictationFrames.removeFirst() }
+                    continue
+                }
+                guard sendDictationAudio(frame, dictationId: dictationId) else { return }
+            }
+        }
+
+        @discardableResult
+        private func sendDictationAudio(_ audio: String, dictationId: String) -> Bool {
+            guard let sdk else { return false }
+            do {
+                try sdk.sendChatSpeechMessage(
+                    .dictationAudio(dictationId: dictationId, seq: dictationSequence, audio: audio))
+                dictationSequence += 1
+                return true
+            } catch {
+                failDictation(with: "The connection was lost. Voice input stopped.")
+                return false
+            }
+        }
+
+        private func sendDictationStop(_ dictationId: String) {
+            guard let sdk else {
+                failDictation(with: "The connection was lost. Voice input stopped.")
+                return
+            }
+            do {
+                try sdk.sendChatSpeechMessage(.dictationStop(dictationId: dictationId))
+                dictationFinalTimeoutTask?.cancel()
+                dictationFinalTimeoutTask = Task { @MainActor [weak self] in
+                    do { try await Task.sleep(nanoseconds: 15_000_000_000) } catch { return }
+                    guard let self, self.dictationId == dictationId else { return }
+                    self.finishDictation(stopCapture: true)
+                    self.dictationNotice = self.strings("The speech service took too long. Try again.")
+                }
+            } catch {
+                failDictation(with: "The connection was lost. Voice input stopped.")
+            }
+        }
+
+        private func handleChatSpeechEvent(_ event: ChatSpeechEvent) {
+            switch event {
+            case .started(let requestId, let dictationId, let maxDurationMs, let warnAtMs):
+                guard self.dictationRequestId == requestId, self.dictationId == nil else {
+                    if orphanDictationRequests.contains(requestId) {
+                        orphanDictationRequests.removeAll { $0 == requestId }
+                        try? sdk?.sendChatSpeechMessage(.dictationCancel(dictationId: dictationId))
+                    }
+                    return
+                }
+                self.dictationId = dictationId
+                dictationStartTimeoutTask?.cancel()
+                let frames = pendingDictationFrames
+                pendingDictationFrames.removeAll()
+                for frame in frames {
+                    if !sendDictationAudio(frame, dictationId: dictationId) { return }
+                }
+                if dictationStopRequested {
+                    sendDictationStop(dictationId)
+                    return
+                }
+                dictationStatus = .listening
+                let safeDuration = min(60_000, max(1_000, maxDurationMs))
+                let safeWarningTime = min(max(0, warnAtMs), safeDuration)
+                dictationWarningTask?.cancel()
+                dictationWarningTask = Task { @MainActor [weak self] in
+                    do { try await Task.sleep(nanoseconds: UInt64(safeWarningTime) * 1_000_000) } catch {
+                        return
+                    }
+                    guard let self, self.dictationId == dictationId,
+                        self.dictationStatus == .listening
+                    else { return }
+                    self.dictationWarning = true
+                }
+                dictationLimitTask?.cancel()
+                dictationLimitTask = Task { @MainActor [weak self] in
+                    do { try await Task.sleep(nanoseconds: UInt64(safeDuration + 2_000) * 1_000_000) } catch {
+                        return
+                    }
+                    guard let self, self.dictationId == dictationId,
+                        self.dictationStatus == .listening
+                    else { return }
+                    self.stopDictation()
+                }
+
+            case .partial(let dictationId, let sequence, let text, _):
+                guard self.dictationId == dictationId, sequence > lastDictationPartialSequence else { return }
+                lastDictationPartialSequence = sequence
+                dictationPartialText = text
+
+            case .final(let dictationId, let text, let reason):
+                guard self.dictationId == dictationId else { return }
+                finishDictation(stopCapture: true)
+                composeText = Self.appendingDictationText(to: composeText, addition: text)
+                if reason == "budget" {
+                    dictationNotice = strings("Voice input is busy right now. Please type your message.")
+                }
+
+            case .error(let dictationId, let requestId, let code, _, _):
+                let matches = (dictationId != nil && dictationId == self.dictationId)
+                    || (requestId != nil && requestId == self.dictationRequestId)
+                guard matches else { return }
+                if code == "CHAT_SPEECH_UNAVAILABLE" {
+                    dictationDisabledForSession = true
+                    chatSpeechDictationAvailable = false
+                }
+                finishDictation(stopCapture: true)
+                dictationNotice = dictationErrorText(code)
+            }
+        }
+
+        private func dictationErrorText(_ code: String) -> String {
+            switch code {
+            case "CHAT_SPEECH_UNAVAILABLE": return strings("Voice is not available in this chat right now.")
+            case "CHAT_SPEECH_RATE_LIMITED": return strings("Too many voice requests. Try again in a moment.")
+            case "CHAT_SPEECH_BUDGET_EXCEEDED": return strings("Voice input is busy right now. Please type your message.")
+            case "CHAT_SPEECH_BUSY": return strings("Voice is busy with another request. Try again.")
+            case "CHAT_SPEECH_TIMEOUT": return strings("The speech service took too long. Try again.")
+            case "CHAT_SPEECH_INVALID_AUDIO": return strings("Your audio could not be used. Try again.")
+            default: return strings("The speech service is not responding. Please type your message.")
+            }
+        }
+
+        private func finishDictation(stopCapture: Bool) {
+            dictationAudioDrainTask?.cancel()
+            dictationAudioDrainTask = nil
+            dictationStartTimeoutTask?.cancel()
+            dictationStartTimeoutTask = nil
+            dictationFinalTimeoutTask?.cancel()
+            dictationFinalTimeoutTask = nil
+            dictationWarningTask?.cancel()
+            dictationWarningTask = nil
+            dictationLimitTask?.cancel()
+            dictationLimitTask = nil
+            if stopCapture { dictationCapture?.stop() }
+            dictationCapture = nil
+            dictationRequestId = nil
+            dictationId = nil
+            dictationSequence = 0
+            lastDictationPartialSequence = -1
+            pendingDictationFrames.removeAll()
+            dictationStartSent = false
+            dictationStopRequested = false
+            dictationWarning = false
+            dictationPartialText = ""
+            dictationStatus = .idle
+        }
+
+        private func failDictation(with message: String) {
+            finishDictation(stopCapture: true)
+            dictationNotice = strings(message)
+        }
+
+        private func rememberOrphanDictationRequest(_ requestId: String) {
+            orphanDictationRequests.append(requestId)
+            if orphanDictationRequests.count > 10 { orphanDictationRequests.removeFirst() }
+        }
+
+        private static func appendingDictationText(to existing: String, addition: String) -> String {
+            let added = addition.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !added.isEmpty else { return existing }
+            guard !existing.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return added }
+            return existing.replacingOccurrences(
+                of: #"\s+$"#, with: "", options: .regularExpression) + " " + added
+        }
+    #endif
+    private func handleChatSpeechAvailability(_ availability: ChatSpeechAvailability) {
+        #if os(iOS)
+            dictationDisabledForSession = false
+            chatSpeechDictationAvailable = availability.dictation
+            if !availability.dictation { cancelDictation() }
+        #else
+            chatSpeechDictationAvailable = false
+        #endif
+    }
+
     public func composerChanged() {
         sdk?.recordActivity()
         presenceTask?.cancel()
@@ -1148,6 +1510,9 @@ public enum AgentChatUI {
     public func reconnect() {
         guard connectionTask == nil else { return }
         errorMessage = nil
+        #if os(iOS)
+            cancelDictation()
+        #endif
         if let sdk {
             sdk.disconnect()
             connect(sdk)
@@ -1157,6 +1522,9 @@ public enum AgentChatUI {
     }
     public func stop() { stop(endingSession: false) }
     func stop(endingSession: Bool) {
+        #if os(iOS)
+            cancelDictation()
+        #endif
         connectionTask?.cancel()
         connectionTask = nil
         presenceTask?.cancel()
@@ -1179,6 +1547,8 @@ public enum AgentChatUI {
         sdk = nil
         sdkCancellable = nil
         chatCancellable = nil
+        chatSpeechCancellable = nil
+        chatSpeechAvailabilityCancellable = nil
         #if os(iOS)
             contactCenterCancellable = nil
         #endif

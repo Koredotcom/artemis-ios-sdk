@@ -19,6 +19,8 @@ public final class AgentSDK {
 
     private let sdkEventSubject = PassthroughSubject<SDKEvent, Never>()
     private let chatEventSubject = PassthroughSubject<ChatEvent, Never>()
+    private let chatSpeechEventSubject = PassthroughSubject<ChatSpeechEvent, Never>()
+    private let chatSpeechAvailabilitySubject = PassthroughSubject<ChatSpeechAvailability, Never>()
     private let contactCenterEventSubject = PassthroughSubject<ContactCenterEvent, Never>()
 
     /// Delegate for receiving SDK and chat events on the main actor.
@@ -32,6 +34,21 @@ public final class AgentSDK {
     /// Combine publisher for chat events.
     public var chatEvents: AnyPublisher<ChatEvent, Never> {
         chatEventSubject.eraseToAnyPublisher()
+    }
+
+    /// Publisher for Runtime chat dictation partial, final, and error events.
+    public var chatSpeechEvents: AnyPublisher<ChatSpeechEvent, Never> {
+        chatSpeechEventSubject.eraseToAnyPublisher()
+    }
+
+    /// Publisher for dictation availability advertised by each Runtime session.
+    public var chatSpeechAvailability: AnyPublisher<ChatSpeechAvailability, Never> {
+        chatSpeechAvailabilitySubject.eraseToAnyPublisher()
+    }
+
+    /// The capabilities advertised by the current session, or disabled values when disconnected.
+    public func getChatSpeechAvailability() -> ChatSpeechAvailability {
+        chatClient.getChatSpeechAvailability()
     }
 
     /// Publisher for Contact Center call invitations, capabilities, and call lifecycle events.
@@ -285,6 +302,12 @@ public final class AgentSDK {
             ]))
     }
 
+    /// Send one Runtime chat dictation protocol frame.
+    public func sendChatSpeechMessage(_ message: ChatSpeechClientMessage) throws {
+        guard isConnected() else { throw AgentSDKError.notConnected }
+        try chatClient.sendChatSpeechMessage(message)
+    }
+
     /// Request the Contact Center SBC fallback for this session.
     /// A call-specific SIP endpoint takes precedence when Runtime supplies one.
     @discardableResult
@@ -455,6 +478,12 @@ extension AgentSDK: SessionManagerDelegate {
 
 extension AgentSDK: ChatClientDelegate {
     func chatClient(_ client: ChatClient, didReceive event: ChatEvent) { emitChat(event) }
+    func chatClient(_ client: ChatClient, didReceive chatSpeechEvent: ChatSpeechEvent) {
+        chatSpeechEventSubject.send(chatSpeechEvent)
+    }
+    func chatClient(_ client: ChatClient, didReceive chatSpeechAvailability: ChatSpeechAvailability) {
+        chatSpeechAvailabilitySubject.send(chatSpeechAvailability)
+    }
     func chatClient(_ client: ChatClient, didReceive contactCenterEvent: ContactCenterEvent) {
         emitContactCenter(contactCenterEvent)
     }

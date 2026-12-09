@@ -219,6 +219,29 @@ Then run `pod install` and open the generated `.xcworkspace`.
 
 The bundle configuration form is also supported with `AgentChatUI.view(configuration: nil)` and `sdk_configurations.yaml`. The native UI includes connection status, reconnect, streaming/typing state, Markdown text, carousel cards from `richContent`, auto-scroll, disabled input while offline, and lifecycle cleanup.
 
+### Chat dictation
+
+The built-in iOS composer supports Runtime-backed speech-to-text. It shows a
+microphone when `session_start.capabilities.chatSpeech.dictation` is enabled,
+streams 16 kHz mono audio to the Runtime, shows partial text, and adds the final
+transcript to the message box for review. It does not send the message
+automatically. Configure Voice on the channel with the Standard pipeline and
+speech credentials, as for the Web SDK. If the Runtime omits the capability,
+the microphone stays hidden.
+
+The host app must include `NSMicrophoneUsageDescription` in its `Info.plist`:
+
+```xml
+<key>NSMicrophoneUsageDescription</key>
+<string>Use the microphone for chat dictation.</string>
+```
+
+Custom `ChatFooterBuilder` implementations receive `dictationAvailable`,
+`dictationStatus`, `dictationPartialText`, and `dictationNotice` in
+`ChatFooterContext`, along with `onStartDictation`, `onStopDictation`, and
+`onCancelDictation` closures. The final transcript is appended to the bound
+`text` value, so custom composers can use the same editable review flow.
+
 ### Built-in rich templates
 
 The native SDK parses and renders the following rich-content keys from

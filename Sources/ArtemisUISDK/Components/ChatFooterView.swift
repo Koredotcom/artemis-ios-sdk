@@ -19,40 +19,130 @@ struct ChatFooterView: View {
     let onAttach: () -> Void
     var showAttachment: Bool = false
     var canAttach: Bool = true
+    var dictationAvailable: Bool = false
+    var dictationStatus: ChatDictationStatus = .idle
+    var dictationPartialText = ""
+    var dictationNotice: String?
+    var dictationWarning = false
+    var onStartDictation: (() -> Void)?
+    var onStopDictation: (() -> Void)?
+    var onCancelDictation: (() -> Void)?
+    var onDismissDictationNotice: (() -> Void)?
 
     var body: some View {
-        HStack(alignment: .center, spacing: 8) {
-            if showAttachment {
-                control(
-                    "paperclip", label: "Add attachment", enabled: enabled && canAttach,
-                    action: onAttach)
-            }
-            ZStack(alignment: .leading) {
-                if text.isEmpty {
-                    Text(placeholder)
-                        .font(composerFont)
-                        .foregroundStyle(placeholderColor)
-                        .padding(.leading, 0)
-                        .allowsHitTesting(false)
+        VStack(spacing: 6) {
+            if let dictationNotice {
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.circle.fill")
+                        .accessibilityHidden(true)
+                    Text(dictationNotice)
+                        .font(.system(size: 12))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if let onDismissDictationNotice {
+                        Button(action: onDismissDictationNotice) {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 11, weight: .semibold))
+                                .frame(width: 24, height: 24)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(strings("Dismiss voice input message"))
+                    }
                 }
-                #if canImport(UIKit)
-                    GrowingChatInput(
-                        text: $text, enabled: enabled, font: font ?? theme?.fontFamily,
-                        color: UIColor(composerTextColor),
-                        onSend: onSend,
-                        accessibilityLabel: strings("Message"), fontSize: theme?.baseFontSize ?? 16
-                    )
-                    .frame(maxWidth: .infinity, minHeight: 30)
-                    .fixedSize(horizontal: false, vertical: true)
-                #else
-                    TextEditor(text: $text)
-                        .disabled(!enabled)
-                        .font(composerFont)
-                        .frame(height: 40)
-                #endif
+                .foregroundStyle(Color.orange)
+                .padding(.horizontal, 12)
+                .accessibilityElement(children: .contain)
             }
-            .frame(maxWidth: .infinity)
-            control("paperplane", label: "Send message", enabled: canSend, action: onSend)
+
+            if dictationAvailable && dictationStatus != .idle {
+                HStack(spacing: 8) {
+                    Image(systemName: "waveform")
+                        .foregroundStyle(Color.red)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            Text(dictationStatusLabel)
+                                .font(.system(size: 12, weight: .medium))
+                            if dictationWarning {
+                                Text(strings("10 seconds left"))
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(Color.orange)
+                            }
+                        }
+                        if !dictationPartialText.isEmpty {
+                            Text(dictationPartialText)
+                                .font(.system(size: 13))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(2)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    if let onCancelDictation {
+                        Button(action: onCancelDictation) {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 13, weight: .semibold))
+                                .frame(width: 32, height: 32)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(strings("Cancel voice input"))
+                    }
+                    if let onStopDictation {
+                        Button(action: onStopDictation) {
+                            Image(systemName: "stop.fill")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .frame(width: 32, height: 32)
+                                .background(Color.red, in: Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(strings("Stop and add text"))
+                        .disabled(dictationStatus != .listening)
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 4)
+                .accessibilityElement(children: .contain)
+            }
+
+            HStack(alignment: .center, spacing: 8) {
+                if showAttachment {
+                    control(
+                        "paperclip", label: "Add attachment", enabled: enabled && canAttach,
+                        action: onAttach)
+                }
+                ZStack(alignment: .leading) {
+                    if text.isEmpty {
+                        Text(placeholder)
+                            .font(composerFont)
+                            .foregroundStyle(placeholderColor)
+                            .padding(.leading, 0)
+                            .allowsHitTesting(false)
+                    }
+                    #if canImport(UIKit)
+                        GrowingChatInput(
+                            text: $text, enabled: enabled, font: font ?? theme?.fontFamily,
+                            color: UIColor(composerTextColor),
+                            onSend: onSend,
+                            accessibilityLabel: strings("Message"), fontSize: theme?.baseFontSize ?? 16
+                        )
+                        .frame(maxWidth: .infinity, minHeight: 30)
+                        .fixedSize(horizontal: false, vertical: true)
+                    #else
+                        TextEditor(text: $text)
+                            .disabled(!enabled)
+                            .font(composerFont)
+                            .frame(height: 40)
+                    #endif
+                }
+                .frame(maxWidth: .infinity)
+                if dictationAvailable && dictationStatus == .idle, let onStartDictation {
+                    control(
+                        "mic", label: "Speak your message", enabled: enabled,
+                        action: onStartDictation)
+                }
+                control(
+                    "paperplane", label: "Send message",
+                    enabled: canSend && dictationStatus == .idle, action: onSend)
+            }
         }
         .padding(.horizontal, composerPaddingX)
         .padding(.vertical, composerPaddingY)
@@ -67,13 +157,22 @@ struct ChatFooterView: View {
         .background(Color(hexString: theme?.backgroundColor ?? "#FFFFFF"))
     }
 
+    private var dictationStatusLabel: String {
+        switch dictationStatus {
+        case .idle: return ""
+        case .starting: return strings("Starting microphone…")
+        case .listening: return strings("Listening")
+        case .stopping: return strings("Finishing…")
+        }
+    }
+
     private func control(_ icon: String, label: String, enabled: Bool, action: @escaping () -> Void)
         -> some View
     {
-        let isAttachment = icon == "paperclip"
-        let iconColor = isAttachment ? attachmentIconColor : sendButtonForeground
-        let buttonBackground = isAttachment ? Color.clear : sendButtonBackground
-        let iconSize: CGFloat = isAttachment ? 16 : 14
+        let isQuietControl = icon == "paperclip" || icon == "mic"
+        let iconColor = isQuietControl ? attachmentIconColor : sendButtonForeground
+        let buttonBackground = isQuietControl ? Color.clear : sendButtonBackground
+        let iconSize: CGFloat = icon == "mic" ? 18 : icon == "paperclip" ? 16 : 14
         return Button(action: action) {
             Image(systemName: icon)
                 .font(.system(size: iconSize))
