@@ -4,6 +4,8 @@
 <dict>
 	<key>NSCameraUsageDescription</key>
 	<string>Use the camera for video calls and to add photos to your conversation.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>Save videos from the chat to your photo library.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Use the microphone to talk with a human agent during audio and video calls.</string>
 	<key>UIApplicationSceneManifest</key>

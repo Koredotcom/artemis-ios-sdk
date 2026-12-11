@@ -279,8 +279,8 @@ behavior as the reference:
 | Answered by AI | Optional attribution below completed assistant messages; hidden for human-agent messages. Enable with `FeaturesConfig(showAnsweredByAI: true)`. |
 | UI strings | Host overrides and host-bundle `ArtemisChat.strings` or `Localizable.strings`, selected using the SDK locale configuration. English is the fallback; authored server prompts remain unchanged. |
 | Themes | Light appearance by default, with system and dark overrides, plus Runtime font family/base size, density, background image and numeric/named bubble radius. |
-| Audio | Inline play/pause, seeking, elapsed/duration display and retry. |
-| Video | Embedded native controls, seeking and iOS fullscreen presentation. |
+| Audio | Inline play/pause, seeking, elapsed/duration display and retry. The options menu offers Download (opens the iOS share sheet) and Playback Speed (0.5×–2×). |
+| Video | Embedded native controls, seeking and iOS fullscreen presentation. The options menu offers Download (opens the iOS share sheet) and Playback Speed (0.5×–2×). Add `NSPhotoLibraryAddUsageDescription` to the host `Info.plist` to include Save Video in the share sheet. |
 | HTML | Allowlisted formatted HTML in a nonpersistent WebKit view, with content scripts, forms, frames and authored CSS disabled. Links open through the host URL action. |
 | Thought summaries | Collapsed-by-default cards with accessible expansion and minimize/reopen state retention; existing local and Runtime visibility gates still apply. |
 

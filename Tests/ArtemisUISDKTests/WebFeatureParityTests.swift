@@ -349,6 +349,34 @@ final class WebFeatureParityTests: XCTestCase {
         XCTAssertFalse(player.playing)
         XCTAssertNil(player.player)
     }
+    @MainActor func testPlaybackRateAppliesOnPlayAndWithoutStartingPausedAudio() {
+        let model = ChatMediaPlayer()
+        model.load("https://example.com/audio.mp3")
+        model.setPlaybackRate(1.5)
+        XCTAssertFalse(model.playing)
+        XCTAssertEqual(model.player?.rate, 0)
+        model.toggle()
+        XCTAssertEqual(model.player?.rate, 1.5)
+        model.setPlaybackRate(2)
+        XCTAssertEqual(model.player?.rate, 2)
+        model.setPlaybackRate(0)
+        XCTAssertEqual(model.playbackRate, 2)
+        model.pause()
+        XCTAssertEqual(model.player?.rate, 0)
+        model.toggle()
+        XCTAssertEqual(model.player?.rate, 2)
+        model.dispose()
+    }
+    func testDownloadedMediaFilenameIsSafeAndHasExtension() {
+        XCTAssertEqual(ChatMediaDownload.filename(suggested: "call.wav", mimeType: "audio/wav", kind: .audio), "call.wav")
+        XCTAssertEqual(ChatMediaDownload.filename(suggested: "../../call.mp3", mimeType: nil, kind: .audio), "call.mp3")
+        XCTAssertEqual(ChatMediaDownload.filename(suggested: "stream", mimeType: "audio/mpeg", kind: .audio), "stream.mp3")
+        XCTAssertEqual(ChatMediaDownload.filename(suggested: "..", mimeType: nil, kind: .audio), "audio.mp3")
+        XCTAssertEqual(ChatMediaDownload.filename(suggested: nil, mimeType: nil, kind: .audio), "audio.mp3")
+        XCTAssertEqual(
+            ChatMediaDownload.filename(suggested: "clip", mimeType: "video/quicktime", kind: .video), "clip.mov")
+        XCTAssertEqual(ChatMediaDownload.filename(suggested: nil, mimeType: nil, kind: .video), "video.mp4")
+    }
     @MainActor func testThoughtSummariesRespectVisibilityAndNamePolicies() {
         let session = ThoughtSession()
         let config = SDKConfiguration(
