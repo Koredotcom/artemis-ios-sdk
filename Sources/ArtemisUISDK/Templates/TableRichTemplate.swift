@@ -90,12 +90,15 @@ struct TableRichTemplate: View {
         HStack(spacing: 0) {
             ForEach(table.columns) { column in
                 cell(
-                    text: column.header.uppercased(),
+                    text: column.header,
                     alignment: cellAlignment(column.align),
                     isHeader: true
                 )
             }
         }
+        // Every cell takes the tallest cell's height, so the fill covers the whole row.
+        .fixedSize(horizontal: false, vertical: true)
+        .background(tableSurface.overlay(accentColor.opacity(0.15)))
         .overlay(alignment: .bottom) {
             Rectangle().fill(templateStyle.border).frame(height: 1)
         }
@@ -107,11 +110,12 @@ struct TableRichTemplate: View {
                 cell(
                     text: tableCellString(row[column.key]?.value),
                     alignment: cellAlignment(column.align),
-                    isHeader: false,
-                    background: index.isMultiple(of: 2) ? tableBackground : tableSurface.opacity(0.70)
+                    isHeader: false
                 )
             }
         }
+        .fixedSize(horizontal: false, vertical: true)
+        .background(index.isMultiple(of: 2) ? tableBackground : tableSurface.opacity(0.70))
         .overlay(alignment: .bottom) {
             if !isLast {
                 Rectangle().fill(templateStyle.border).frame(height: 1)
@@ -122,11 +126,9 @@ struct TableRichTemplate: View {
     private func cell(
         text: String,
         alignment: CellAlignment,
-        isHeader: Bool,
-        background: Color? = nil
+        isHeader: Bool
     ) -> some View {
         let cellAlignment = alignment.frameAlignment
-        let headerFill = tableSurface.overlay(accentColor.opacity(0.15))
 
         return Group {
             if isHeader {
@@ -145,13 +147,7 @@ struct TableRichTemplate: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
             .frame(width: columnWidth, alignment: cellAlignment)
-            .background {
-                if isHeader {
-                    headerFill
-                } else {
-                    background ?? tableBackground
-                }
-            }
+            .frame(maxHeight: .infinity, alignment: cellAlignment)
     }
 
     private func cellAlignment(_ rawAlignment: String?) -> CellAlignment {
