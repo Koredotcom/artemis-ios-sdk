@@ -18,6 +18,17 @@ public struct CloseOrMinimizePopupConfiguration: Sendable, Equatable {
 }
 
 /// Presentation options shared by the stock chat and its built-in templates.
+/// Which surfaces the chat offers, as the Web SDK widget's `mode`. Voice needs
+/// `FeaturesConfig.enableSpeechToSpeech`; without it every mode shows chat only.
+public enum ChatWidgetMode: String, Sendable, Equatable {
+    /// Chat only.
+    case chat
+    /// Opens in voice, without the Chat/Voice toggle.
+    case voice
+    /// Opens in chat, with a Chat/Voice toggle under the header.
+    case unified
+}
+
 public struct ChatUIOptions: Sendable, Equatable {
     public var enableMessageFeedback: Bool
     public var feedbackCommentMaxLength: Int
@@ -28,13 +39,17 @@ public struct ChatUIOptions: Sendable, Equatable {
     /// Show the header's Minimize button when the chat is opened with an `AgentChatHandle`.
     /// Set to false to hide it. The Close button is not affected.
     public var showMinimizeButton: Bool
+    /// Chat, voice, or both with a toggle (the default). Voice also needs
+    /// `FeaturesConfig.enableSpeechToSpeech`, which is off by default.
+    public var mode: ChatWidgetMode
 
     public init(
         enableMessageFeedback: Bool = false, feedbackCommentMaxLength: Int = 500,
         timestamps: MessageTimestampSettings? = nil, strings: ChatStrings? = nil,
         appearance: ChatAppearance = .light,
         closeOrMinimizePopup: CloseOrMinimizePopupConfiguration = .init(),
-        showMinimizeButton: Bool = true
+        showMinimizeButton: Bool = true,
+        mode: ChatWidgetMode = .unified
     ) {
         self.enableMessageFeedback = enableMessageFeedback
         self.timestamps = timestamps
@@ -43,6 +58,7 @@ public struct ChatUIOptions: Sendable, Equatable {
         self.appearance = appearance
         self.closeOrMinimizePopup = closeOrMinimizePopup
         self.showMinimizeButton = showMinimizeButton
+        self.mode = mode
     }
 }
 

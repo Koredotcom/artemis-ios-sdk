@@ -22,6 +22,7 @@ public final class AgentSDK {
     private let chatSpeechEventSubject = PassthroughSubject<ChatSpeechEvent, Never>()
     private let chatSpeechAvailabilitySubject = PassthroughSubject<ChatSpeechAvailability, Never>()
     private let contactCenterEventSubject = PassthroughSubject<ContactCenterEvent, Never>()
+    private let voiceFrameSubject = PassthroughSubject<VoiceServerFrame, Never>()
 
     /// Delegate for receiving SDK and chat events on the main actor.
     public weak var delegate: AgentSDKDelegate?
@@ -51,6 +52,18 @@ public final class AgentSDK {
     /// The capabilities advertised by the current session, or disabled values when disconnected.
     public func getChatSpeechAvailability() -> ChatSpeechAvailability {
         chatClient.getChatSpeechAvailability()
+    }
+
+    /// Publisher for realtime speech-to-speech voice frames from the Runtime.
+    /// Frames arrive only when `FeaturesConfig.enableSpeechToSpeech` is true.
+    public var voiceFrames: AnyPublisher<VoiceServerFrame, Never> {
+        voiceFrameSubject.eraseToAnyPublisher()
+    }
+
+    /// True when the current session echoes the voice attempt ID on voice frames, so a new
+    /// voice conversation can start before the previous one's stop is confirmed.
+    public func supportsVoiceAttemptIds() -> Bool {
+        chatClient.supportsVoiceAttemptIds()
     }
 
     /// Publisher for Contact Center call invitations, capabilities, and call lifecycle events.
@@ -311,6 +324,13 @@ public final class AgentSDK {
         try chatClient.sendChatSpeechMessage(message)
     }
 
+    /// Send one realtime voice frame (`voice_start`, `voice_audio` or `voice_stop`).
+    /// Throws unless `FeaturesConfig.enableSpeechToSpeech` is true.
+    public func sendVoiceMessage(_ message: VoiceClientMessage) throws {
+        guard isConnected() else { throw AgentSDKError.notConnected }
+        try chatClient.sendVoiceMessage(message)
+    }
+
     /// Request the Contact Center SBC fallback for this session.
     /// A call-specific SIP endpoint takes precedence when Runtime supplies one.
     @discardableResult
@@ -489,6 +509,9 @@ extension AgentSDK: ChatClientDelegate {
     }
     func chatClient(_ client: ChatClient, didReceive contactCenterEvent: ContactCenterEvent) {
         emitContactCenter(contactCenterEvent)
+    }
+    func chatClient(_ client: ChatClient, didReceive voiceFrame: VoiceServerFrame) {
+        voiceFrameSubject.send(voiceFrame)
     }
     func chatClient(_ client: ChatClient, didFailHistoryHydration error: Error) {
         emitSDK(.error(error: error, code: .historyFetch))

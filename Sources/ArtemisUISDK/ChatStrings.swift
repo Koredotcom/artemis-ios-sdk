@@ -102,6 +102,26 @@ public struct ChatStrings: Sendable, Equatable {
         "Off": "Off",
         "Replies will be read aloud.": "Replies will be read aloud.",
         "Replies will not be read aloud.": "Replies will not be read aloud.",
+        "Chat": "Chat",
+        "Voice": "Voice",
+        "Chat mode": "Chat mode",
+        "Voice mode": "Voice mode",
+        "Tap to start voice": "Tap to start voice",
+        "Connecting...": "Connecting...",
+        "Listening...": "Listening...",
+        "Processing...": "Processing...",
+        "Speaking...": "Speaking...",
+        "Error occurred": "Error occurred",
+        "Start voice conversation": "Start voice conversation",
+        "End voice conversation": "End voice conversation",
+        "Mute": "Mute",
+        "Unmute": "Unmute",
+        "Microphone access is off. Allow it in Settings to talk to the agent.":
+            "Microphone access is off. Allow it in Settings to talk to the agent.",
+        "Voice cannot safely restart on this connection. Continue with text or explicitly start a new session to use voice again.":
+            "Voice cannot safely restart on this connection. Continue with text or explicitly start a new session to use voice again.",
+        "Voice cannot safely restart on this connection. Explicitly start a new session to use voice again.":
+            "Voice cannot safely restart on this connection. Explicitly start a new session to use voice again.",
         "No agent is available right now. You are back with the AI assistant.":
             "No agent is available right now. You are back with the AI assistant.",
         "Answered by AI": "Answered by AI",

@@ -137,85 +137,16 @@ public struct AgentChatView: View {
             } else if model.status == .notConnected {
                 Button(strings("Reconnect"), action: model.reconnect).font(.caption).padding(8)
             }
-            ChatHistoryScrollView(
-                request: ChatHistoryScrollRequest(
-                    messageCount: model.messages.count,
-                    isTyping: model.isTyping,
-                    revision: model.scrollToBottomRequest,
-                    forceScrollRevision: model.forceScrollRequest
-                )
-            ) { rowWidth in
-                if model.messages.isEmpty && !model.isTyping {
-                    EmptyState(
-                        title: strings("No messages yet"),
-                        subtitle: strings("Start a conversation with your AI assistant"),
-                        theme: model.theme)
-                }
-                ForEach(model.messages) { message in
-                    if model.contactCenterEnabled, let survey = message.agentTransferSurvey {
-                        AgentTransferSurveyView(
-                            survey: survey, state: model.surveyPresentation(for: message),
-                            enabled: model.status == .connected
-                        ) { state in
-                            model.submitSurvey(survey, state: state)
-                        }.id(message.id)
-                    } else if message.role == .thought {
-                        if model.thoughtsEnabled {
-                            ThoughtSummaryCard(
-                                message: message, presentation: model.presentation,
-                                showToolNames: model.thoughtToolNamesVisible
-                            ).id(message.id)
-                        }
-                    } else {
-                        MessageBubble(
-                            message: message, rowWidth: rowWidth, fonts: fonts, theme: model.theme,
-                            templateRegistry: templateRegistry, onSubmitAction: model.submitAction,
-                            onSubmitFeedback: model.submitFeedback,
-                            attachments: model.attachments(for: message),
-                            resolveAttachment: model.attachmentDownloadURL,
-                            performAction: {
-                                try await model.performAction(
-                                    $0, value: $1, formData: $2, renderId: $3, displayText: $4)
-                            },
-                            sendFeedback: {
-                                try await model.sendFeedback(
-                                    $0, ratingType: $1, ratingValue: $2, actionRenderId: $3)
-                            },
-                            sendRichFeedback: {
-                                try await model.sendFeedback(
-                                    $0, ratingType: $1, ratingValue: $2, actionRenderId: $0,
-                                    feedbackText: $3, followUpRating: $4, followUpText: $5)
-                            },
-                            deepLinkBaseURL: model.connectionEndpoint,
-                            onInternalDeepLink: emitDeepLinkAndMinimize,
-                            presentation: model.presentation, showCitations: model.citationsEnabled,
-                            showAgentLinks: model.contactCenterEnabled,
-                            showAnsweredByAI: model.showAnsweredByAI,
-                            enableMessageFeedback: options.enableMessageFeedback && model.feedbackEnabled,
-                            feedbackState: options.enableMessageFeedback && message.role == .assistant
-                                ? model.presentation.feedback(for: message.id) : nil,
-                            feedbackEnabled: model.status == .connected,
-                            feedbackCommentMaxLength: options.feedbackCommentMaxLength,
-                            timestampSettings: options.timestamps,
-                            submitMessageFeedback: { rating, comment in
-                                try await model.sendMessageFeedback(message.id, rating: rating, comment: comment)
-                            },
-                            onStopReadAloud: stopReadAloudAction(for: message)
-                        )
-                        .id(message.id)
-                    }
-                }
-                if model.isTyping {
-                    if let text = model.activityText {
-                        Text(text).font(.caption).foregroundStyle(.secondary)
-                    } else {
-                        TypingBubble(theme: model.theme)
-                    }
-                }
+            if model.showsInteractionModeToggle {
+                ChatInteractionModeToggle(
+                    mode: model.interactionMode, theme: model.theme,
+                    onSelect: selectInteractionMode)
             }
-            .background { ChatTranscriptBackground(theme: model.theme) }
-            attachmentTray
-            footerView
+            if model.interactionMode == .voice {
+                voicePanel
+            } else {
+                chatPanel
+            }
         }
         .overlay {
             #if os(iOS)
@@ -283,12 +214,15 @@ public struct AgentChatView: View {
             handle?.reopen()
             model.configureAppearance(options.appearance, systemIsDark: colorScheme == .dark)
             model.configureStrings(options.strings)
+            model.configureWidgetMode(options.mode)
             model.start()
         }
+        .onChange(of: options.mode) { model.configureWidgetMode($0) }
         .onDisappear {
             if handle?.isMinimized == true {
                 model.cancelDictation()
                 model.suspendReadAloud()
+                model.stopVoiceConversation()
             } else if !model.presentation.isVideoFullscreenPresented {
                 model.stop()
             }
@@ -299,6 +233,7 @@ public struct AgentChatView: View {
             } else if phase == .background {
                 model.cancelDictation()
                 model.suspendReadAloud()
+                model.stopVoiceConversation()
             }
         }
         .onChange(of: colorScheme) { model.updateAppearance(isDark: $0 == .dark) }
@@ -313,6 +248,125 @@ public struct AgentChatView: View {
         .font(
             fonts?.family.map { .custom($0, size: model.theme?.baseFontSize ?? 16) }
                 ?? model.theme?.font())
+    }
+
+    @ViewBuilder private var chatPanel: some View {
+        ChatHistoryScrollView(
+            request: ChatHistoryScrollRequest(
+                messageCount: model.messages.count,
+                isTyping: model.isTyping,
+                revision: model.scrollToBottomRequest,
+                forceScrollRevision: model.forceScrollRequest
+            )
+        ) { rowWidth in
+            if model.messages.isEmpty && !model.isTyping {
+                EmptyState(
+                    title: strings("No messages yet"),
+                    subtitle: strings("Start a conversation with your AI assistant"),
+                    theme: model.theme)
+            }
+            ForEach(model.messages) { message in
+                if model.contactCenterEnabled, let survey = message.agentTransferSurvey {
+                    AgentTransferSurveyView(
+                        survey: survey, state: model.surveyPresentation(for: message),
+                        enabled: model.status == .connected
+                    ) { state in
+                        model.submitSurvey(survey, state: state)
+                    }.id(message.id)
+                } else if message.role == .thought {
+                    if model.thoughtsEnabled {
+                        ThoughtSummaryCard(
+                            message: message, presentation: model.presentation,
+                            showToolNames: model.thoughtToolNamesVisible
+                        ).id(message.id)
+                    }
+                } else {
+                    MessageBubble(
+                        message: message, rowWidth: rowWidth, fonts: fonts, theme: model.theme,
+                        templateRegistry: templateRegistry, onSubmitAction: model.submitAction,
+                        onSubmitFeedback: model.submitFeedback,
+                        attachments: model.attachments(for: message),
+                        resolveAttachment: model.attachmentDownloadURL,
+                        performAction: {
+                            try await model.performAction(
+                                $0, value: $1, formData: $2, renderId: $3, displayText: $4)
+                        },
+                        sendFeedback: {
+                            try await model.sendFeedback(
+                                $0, ratingType: $1, ratingValue: $2, actionRenderId: $3)
+                        },
+                        sendRichFeedback: {
+                            try await model.sendFeedback(
+                                $0, ratingType: $1, ratingValue: $2, actionRenderId: $0,
+                                feedbackText: $3, followUpRating: $4, followUpText: $5)
+                        },
+                        deepLinkBaseURL: model.connectionEndpoint,
+                        onInternalDeepLink: emitDeepLinkAndMinimize,
+                        presentation: model.presentation, showCitations: model.citationsEnabled,
+                        showAgentLinks: model.contactCenterEnabled,
+                        showAnsweredByAI: model.showAnsweredByAI,
+                        enableMessageFeedback: options.enableMessageFeedback && model.feedbackEnabled,
+                        feedbackState: options.enableMessageFeedback && message.role == .assistant
+                            ? model.presentation.feedback(for: message.id) : nil,
+                        feedbackEnabled: model.status == .connected,
+                        feedbackCommentMaxLength: options.feedbackCommentMaxLength,
+                        timestampSettings: options.timestamps,
+                        submitMessageFeedback: { rating, comment in
+                            try await model.sendMessageFeedback(message.id, rating: rating, comment: comment)
+                        },
+                        onStopReadAloud: stopReadAloudAction(for: message)
+                    )
+                    .id(message.id)
+                }
+            }
+            if model.isTyping {
+                if let text = model.activityText {
+                    Text(text).font(.caption).foregroundStyle(.secondary)
+                } else {
+                    TypingBubble(theme: model.theme)
+                }
+            }
+        }
+        .background { ChatTranscriptBackground(theme: model.theme) }
+        attachmentTray
+        footerView
+    }
+
+    private var voicePanel: some View {
+        VoiceConversationPanel(
+            state: model.voiceState, statusLabel: voiceStatusLabel, transcript: model.voiceTranscript,
+            isMuted: model.voiceMuted,
+            activityText: model.voiceState == .idle ? nil : model.activityText,
+            theme: model.theme,
+            onToggleCall: model.toggleVoiceConversation, onToggleMute: model.toggleVoiceMute)
+    }
+
+    /// Web SDK `getVoiceStateLabel()`, plus a hint when iOS microphone access is off.
+    private var voiceStatusLabel: String {
+        switch model.voiceState {
+        case .idle: return strings("Tap to start voice")
+        case .connecting: return strings("Connecting...")
+        case .ready, .listening: return strings("Listening...")
+        case .processing: return strings("Processing...")
+        case .speaking: return strings("Speaking...")
+        case .error:
+            switch model.voiceError {
+            case .microphoneDenied:
+                return strings("Microphone access is off. Allow it in Settings to talk to the agent.")
+            case .retryUnavailable:
+                return strings(
+                    options.mode == .voice
+                        ? "Voice cannot safely restart on this connection. Explicitly start a new session to use voice again."
+                        : "Voice cannot safely restart on this connection. Continue with text or explicitly start a new session to use voice again.")
+            default:
+                return strings("Error occurred")
+            }
+        }
+    }
+
+    private func selectInteractionMode(_ mode: ChatInteractionMode) {
+        if mode == .voice { dismissChatKeyboard() }
+        model.setInteractionMode(mode)
     }
     @ViewBuilder private var closeOrMinimizePopupOverlay: some View {
         if isCloseOrMinimizePopupPresented {

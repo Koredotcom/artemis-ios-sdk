@@ -5,6 +5,7 @@ import Foundation
     func chatClient(_ client: ChatClient, didReceive chatSpeechEvent: ChatSpeechEvent)
     func chatClient(_ client: ChatClient, didReceive chatSpeechAvailability: ChatSpeechAvailability)
     func chatClient(_ client: ChatClient, didReceive contactCenterEvent: ContactCenterEvent)
+    func chatClient(_ client: ChatClient, didReceive voiceFrame: VoiceServerFrame)
     func chatClient(_ client: ChatClient, didFailHistoryHydration error: Error)
 }
 
@@ -12,6 +13,7 @@ extension ChatClientDelegate {
     func chatClient(_ client: ChatClient, didReceive chatSpeechEvent: ChatSpeechEvent) {}
     func chatClient(_ client: ChatClient, didReceive chatSpeechAvailability: ChatSpeechAvailability) {}
     func chatClient(_ client: ChatClient, didReceive contactCenterEvent: ContactCenterEvent) {}
+    func chatClient(_ client: ChatClient, didReceive voiceFrame: VoiceServerFrame) {}
 }
 
 /// Owns transcript state independently of its SwiftUI presentation.
@@ -29,6 +31,7 @@ extension ChatClientDelegate {
     private var currentSessionId: String?
     private var chatSpeechAvailability = ChatSpeechAvailability(dictation: false, readAloud: false)
     private var redaction = false
+    private var voiceAttemptIds = false
     private var parkedRenders: [String: (String, Bool)] = [:]
     private var cancelled: [String] = []
     private var activeResponse: String?
@@ -57,6 +60,8 @@ extension ChatClientDelegate {
     func updateCustomData(_ data: [String: Any]) { customData.merge(data) { _, new in new } }
     func clearCustomData() { customData.removeAll() }
     func getChatSpeechAvailability() -> ChatSpeechAvailability { chatSpeechAvailability }
+    /// True when the Runtime echoes the voice attempt ID on voice frames (`capabilities.voiceAttemptIds`).
+    func supportsVoiceAttemptIds() -> Bool { voiceAttemptIds }
     func getMessages() -> [Message] { messages }
     func clearPending() {}  // Never replay a potentially accepted turn after reconnect.
     func resendPending() {}
@@ -312,6 +317,7 @@ extension ChatClientDelegate {
             delegate?.chatClient(self, didReceive: chatSpeechAvailability)
             redaction =
                 (raw["capabilities"] as? [String: Any])?["liveUserInputRedaction"] as? Bool == true
+            voiceAttemptIds = (raw["capabilities"] as? [String: Any])?["voiceAttemptIds"] as? Bool == true
             activeResponse = nil
             activeRequest = nil
             if (raw["initialAssistantMessage"] as? [String: Any])?["expected"] as? Bool == true {
@@ -329,6 +335,10 @@ extension ChatClientDelegate {
             if let event = ChatSpeechNormalizer.event(message) {
                 delegate?.chatClient(self, didReceive: event)
             }
+        case _ where VoiceFrameNormalizer.serverMessageTypes.contains(message.type):
+            guard config.features.enableSpeechToSpeech, let frame = VoiceFrameNormalizer.frame(message)
+            else { return }
+            delegate?.chatClient(self, didReceive: frame)
         case "speak_audio_chunk", "speak_end", "speak_error":
             guard config.features.enableTextToSpeech,
                 let event = ChatSpeechNormalizer.event(message)
@@ -479,6 +489,12 @@ extension ChatClientDelegate {
         if message.isReadAloud, !config.features.enableTextToSpeech {
             throw ChatClientError.textToSpeechDisabled
         }
+        try sessionManager.send(.raw(message.payload))
+    }
+
+    func sendVoiceMessage(_ message: VoiceClientMessage) throws {
+        guard config.features.enableSpeechToSpeech else { throw ChatClientError.speechToSpeechDisabled }
+        guard sessionManager.isConnected() else { throw ChatClientError.notConnected }
         try sessionManager.send(.raw(message.payload))
     }
 
@@ -875,6 +891,7 @@ private struct PendingFeedback {
 
 enum ChatClientError: Error, LocalizedError {
     case notConnected, emptyActionId, emptyMessageId, feedbackAlreadyPending, textToSpeechDisabled
+    case speechToSpeechDisabled
     case feedbackTimeout(TimeInterval)
     case serverError(String)
     case historyRequestFailed(status: Int)
@@ -885,6 +902,7 @@ enum ChatClientError: Error, LocalizedError {
         case .emptyMessageId: return "messageId must not be empty"
         case .feedbackAlreadyPending: return "Feedback is already pending"
         case .textToSpeechDisabled: return "Text-to-speech is not enabled in SDK configuration"
+        case .speechToSpeechDisabled: return "Speech-to-speech voice is not enabled in SDK configuration"
         case .feedbackTimeout: return "The server did not respond. Please retry."
         case .serverError(let text): return text
         case .historyRequestFailed(let status): return "History request failed (\(status))"

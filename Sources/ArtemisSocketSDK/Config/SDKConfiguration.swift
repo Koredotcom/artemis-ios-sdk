@@ -422,6 +422,10 @@ public struct FeaturesConfig: Sendable {
     /// Opt in to reading assistant replies aloud (text-to-speech). Off by default.
     /// The speaker toggle also needs the Runtime's `chatSpeech.readAloud` session capability.
     public let enableTextToSpeech: Bool
+    /// Opt in to realtime speech-to-speech voice conversations with the agent (the Web SDK's
+    /// voice mode). Off by default. The Runtime must also allow voice for the API key and have a
+    /// realtime voice provider configured. `enableVoice` is older and does not turn this on.
+    public let enableSpeechToSpeech: Bool
 
     public static let `default` = FeaturesConfig()
 
@@ -442,7 +446,8 @@ public struct FeaturesConfig: Sendable {
         enableCitations: Bool = true,
         sendAllDeepLink: Bool = false,
         showAnsweredByAI: Bool = false,
-        enableTextToSpeech: Bool = false
+        enableTextToSpeech: Bool = false,
+        enableSpeechToSpeech: Bool = false
     ) {
         self.enableRichContent = enableRichContent
         self.enableMarkdown = enableMarkdown
@@ -461,6 +466,7 @@ public struct FeaturesConfig: Sendable {
         self.sendAllDeepLink = sendAllDeepLink
         self.showAnsweredByAI = showAnsweredByAI
         self.enableTextToSpeech = enableTextToSpeech
+        self.enableSpeechToSpeech = enableSpeechToSpeech
     }
 }
 
@@ -691,7 +697,9 @@ enum SDKConfigurationParser {
                 showAnsweredByAI: featuresMap["show_answered_by_ai"] as? Bool
                     ?? featuresMap["showAnsweredByAI"] as? Bool ?? false,
                 enableTextToSpeech: featuresMap["enable_text_to_speech"] as? Bool
-                    ?? featuresMap["enableTextToSpeech"] as? Bool ?? false
+                    ?? featuresMap["enableTextToSpeech"] as? Bool ?? false,
+                enableSpeechToSpeech: featuresMap["enable_speech_to_speech"] as? Bool
+                    ?? featuresMap["enableSpeechToSpeech"] as? Bool ?? false
             ),
             localization: LocalizationConfig(
                 defaultLocale: localizationMap["default_locale"] as? String ?? "en",

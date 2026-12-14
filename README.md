@@ -282,6 +282,72 @@ build their own UI on `AgentChatViewModel` can call `setReadAloud(_:)`,
 `toggleReadAloud()`, and `stopReadAloud()`, and observe `readAloudAvailable`,
 `readAloudEnabled`, and `readAloudSpeakingMessageId`.
 
+### Voice conversation (speech-to-speech)
+
+The user can talk to the agent and hear its replies in real time, with the same
+protocol and behavior as the Web SDK's voice mode. The feature is **off by
+default**. To turn it on, the parent app must set the flag explicitly:
+
+```swift
+let configuration = SDKConfiguration(
+    environment: "dev",
+    connection: ConnectionConfig(projectId: "your-project-id", endpoint: "https://runtime.example.com"),
+    features: FeaturesConfig(enableSpeechToSpeech: true)
+)
+```
+
+In YAML, use `features.enable_speech_to_speech: true`. The older
+`features.enable_voice` setting does not turn this on.
+
+The Runtime must also allow voice for the API key (`session:voice`) and have a
+realtime voice provider configured for the deployment. Otherwise starting a
+conversation shows "Error occurred".
+
+`ChatUIOptions.mode` chooses what the chat offers, like the Web widget's `mode`:
+
+| Mode | Behavior |
+| --- | --- |
+| `.unified` (default) | Opens in chat, with a Chat/Voice toggle under the header. |
+| `.voice` | Opens in the voice panel, without the toggle. |
+| `.chat` | Chat only. |
+
+```swift
+AgentChatView(configuration: configuration, uiOptions: ChatUIOptions(mode: .voice))
+```
+
+With the flag off, every mode shows chat only.
+
+In the voice panel, the user taps the call button to start. The SDK sends
+`voice_start` and waits up to 5 seconds for `voice_started`. It then streams
+microphone audio as PCM16 at 24 kHz and plays the agent's replies. The Runtime
+detects when the user starts and stops speaking, and cuts off a reply when the
+user talks over it. The status follows the Web SDK: "Tap to start voice",
+"Connecting...", "Listening...", "Processing...", "Speaking..." and
+"Error occurred". The panel also shows the user's recognized words, a Mute
+button (a muted microphone sends nothing), and the agent's current activity.
+
+The conversation ends when the user taps the button again, switches to Chat,
+minimizes or closes the chat, moves the app to the background, receives an
+agent call, or loses the connection. Starting a conversation stops dictation and
+reading aloud.
+
+Audio uses the `.playAndRecord` category with the `.voiceChat` mode and voice
+processing, so echo cancellation keeps the agent's voice out of the microphone.
+The previous category is restored when the conversation ends. The host app's
+`Info.plist` needs `NSMicrophoneUsageDescription`. If the user denies the
+microphone, the panel asks them to allow it in Settings.
+
+The SDK socket offers realtime voice only. The Web SDK's older client-side
+pipeline mode is not ported; if a Runtime answers with `voiceMode: "pipeline"`,
+the conversation stops with an error.
+
+Hosts that build their own UI on `AgentChatViewModel` can call
+`setInteractionMode(_:)`, `toggleVoiceConversation()`, `toggleVoiceMute()`, and
+`stopVoiceConversation()`, and observe `voiceConversationAvailable`,
+`interactionMode`, `voiceState`, `voiceTranscript`, and `voiceMuted`. Headless
+apps can use `AgentSDK.sendVoiceMessage(_:)`, `voiceFrames`, and
+`supportsVoiceAttemptIds()` directly.
+
 ### Built-in rich templates
 
 The native SDK parses and renders the following rich-content keys from
