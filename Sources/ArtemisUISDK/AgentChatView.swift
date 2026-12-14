@@ -407,7 +407,7 @@ public struct AgentChatView: View {
                 ChatHeaderContext(
                     title: title, theme: model.theme, onMinimize: minimizeChat, onClose: closeChat,
                     statusText: headerStatusText, canMinimize: showsMinimizeButton,
-                    readAloudAvailable: model.readAloudAvailable,
+                    readAloudAvailable: showsReadAloudToggle,
                     readAloudEnabled: model.readAloudEnabled,
                     onToggleReadAloud: readAloudToggleAction))
         } else {
@@ -422,15 +422,20 @@ public struct AgentChatView: View {
     private var showsMinimizeButton: Bool {
         handle != nil && options.showMinimizeButton
     }
-    /// The speaker toggle's action, or nil to hide it.
     /// The Stop action for the reply being read aloud; nil for every other message.
     private func stopReadAloudAction(for message: Message) -> (() -> Void)? {
         guard model.readAloudSpeakingMessageId == message.id else { return nil }
         let model = model
         return { model.stopReadAloud() }
     }
+    /// The speaker toggle reads chat replies, so it is shown only in the chat panel
+    /// (the Web SDK shows it only when the widget is in chat mode).
+    private var showsReadAloudToggle: Bool {
+        model.readAloudAvailable && model.interactionMode == .chat
+    }
+    /// The speaker toggle's action, or nil to hide it.
     private var readAloudToggleAction: (() -> Void)? {
-        guard model.readAloudAvailable else { return nil }
+        guard showsReadAloudToggle else { return nil }
         let model = model
         return { model.toggleReadAloud() }
     }
