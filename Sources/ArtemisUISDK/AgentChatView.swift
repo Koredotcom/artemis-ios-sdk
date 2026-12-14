@@ -167,45 +167,41 @@ public struct AgentChatView: View {
                             ).id(message.id)
                         }
                     } else {
-                        VStack(alignment: .leading, spacing: 4) {
-                            MessageBubble(
-                                message: message, rowWidth: rowWidth, fonts: fonts, theme: model.theme,
-                                templateRegistry: templateRegistry, onSubmitAction: model.submitAction,
-                                onSubmitFeedback: model.submitFeedback,
-                                attachments: model.attachments(for: message),
-                                resolveAttachment: model.attachmentDownloadURL,
-                                performAction: {
-                                    try await model.performAction(
-                                        $0, value: $1, formData: $2, renderId: $3, displayText: $4)
-                                },
-                                sendFeedback: {
-                                    try await model.sendFeedback(
-                                        $0, ratingType: $1, ratingValue: $2, actionRenderId: $3)
-                                },
-                                sendRichFeedback: {
-                                    try await model.sendFeedback(
-                                        $0, ratingType: $1, ratingValue: $2, actionRenderId: $0,
-                                        feedbackText: $3, followUpRating: $4, followUpText: $5)
-                                },
-                                deepLinkBaseURL: model.connectionEndpoint,
-                                onInternalDeepLink: emitDeepLinkAndMinimize,
-                                presentation: model.presentation, showCitations: model.citationsEnabled,
-                                showAgentLinks: model.contactCenterEnabled,
-                                showAnsweredByAI: model.showAnsweredByAI,
-                                enableMessageFeedback: options.enableMessageFeedback && model.feedbackEnabled,
-                                feedbackState: options.enableMessageFeedback && message.role == .assistant
-                                    ? model.presentation.feedback(for: message.id) : nil,
-                                feedbackEnabled: model.status == .connected,
-                                feedbackCommentMaxLength: options.feedbackCommentMaxLength,
-                                timestampSettings: options.timestamps,
-                                submitMessageFeedback: { rating, comment in
-                                    try await model.sendMessageFeedback(message.id, rating: rating, comment: comment)
-                                }
-                            )
-                            if model.readAloudSpeakingMessageId == message.id {
-                                ReadAloudSpeakingBadge(theme: model.theme, onStop: model.stopReadAloud)
-                            }
-                        }
+                        MessageBubble(
+                            message: message, rowWidth: rowWidth, fonts: fonts, theme: model.theme,
+                            templateRegistry: templateRegistry, onSubmitAction: model.submitAction,
+                            onSubmitFeedback: model.submitFeedback,
+                            attachments: model.attachments(for: message),
+                            resolveAttachment: model.attachmentDownloadURL,
+                            performAction: {
+                                try await model.performAction(
+                                    $0, value: $1, formData: $2, renderId: $3, displayText: $4)
+                            },
+                            sendFeedback: {
+                                try await model.sendFeedback(
+                                    $0, ratingType: $1, ratingValue: $2, actionRenderId: $3)
+                            },
+                            sendRichFeedback: {
+                                try await model.sendFeedback(
+                                    $0, ratingType: $1, ratingValue: $2, actionRenderId: $0,
+                                    feedbackText: $3, followUpRating: $4, followUpText: $5)
+                            },
+                            deepLinkBaseURL: model.connectionEndpoint,
+                            onInternalDeepLink: emitDeepLinkAndMinimize,
+                            presentation: model.presentation, showCitations: model.citationsEnabled,
+                            showAgentLinks: model.contactCenterEnabled,
+                            showAnsweredByAI: model.showAnsweredByAI,
+                            enableMessageFeedback: options.enableMessageFeedback && model.feedbackEnabled,
+                            feedbackState: options.enableMessageFeedback && message.role == .assistant
+                                ? model.presentation.feedback(for: message.id) : nil,
+                            feedbackEnabled: model.status == .connected,
+                            feedbackCommentMaxLength: options.feedbackCommentMaxLength,
+                            timestampSettings: options.timestamps,
+                            submitMessageFeedback: { rating, comment in
+                                try await model.sendMessageFeedback(message.id, rating: rating, comment: comment)
+                            },
+                            onStopReadAloud: stopReadAloudAction(for: message)
+                        )
                         .id(message.id)
                     }
                 }
@@ -373,6 +369,12 @@ public struct AgentChatView: View {
         handle != nil && options.showMinimizeButton
     }
     /// The speaker toggle's action, or nil to hide it.
+    /// The Stop action for the reply being read aloud; nil for every other message.
+    private func stopReadAloudAction(for message: Message) -> (() -> Void)? {
+        guard model.readAloudSpeakingMessageId == message.id else { return nil }
+        let model = model
+        return { model.stopReadAloud() }
+    }
     private var readAloudToggleAction: (() -> Void)? {
         guard model.readAloudAvailable else { return nil }
         let model = model
@@ -601,6 +603,9 @@ struct MessageBubble: View {
     @Environment(\.timeZone) private var timeZone
     var timestampSettings: MessageTimestampSettings? = nil
     var submitMessageFeedback: ((Int, String?) async throws -> Void)? = nil
+    /// Set only while this reply is read aloud: the bubble then shows "Speaking…" and Stop
+    /// as its last item and gets an accent outline, as the Web SDK does.
+    var onStopReadAloud: (() -> Void)? = nil
     var isUser: Bool { message.role == .user }
     private var messageTextColor: Color {
         isUser
@@ -694,6 +699,9 @@ struct MessageBubble: View {
                     .padding(.top, hasBubbleContent ? 4 : 0)
                     .simultaneousGesture(TapGesture().onEnded { timestampInteracting.toggle() })
                     .onTapGesture { dismissKeyboardForMessageTap() }
+                if !hasBubbleContent, let onStopReadAloud {
+                    ReadAloudSpeakingBadge(color: mutedTextColor, onStop: onStopReadAloud)
+                }
             }
             if shouldShowAnsweredByAI {
                 HStack(spacing: 4) {
@@ -805,6 +813,9 @@ struct MessageBubble: View {
                 renderer.build(message, templateContext)
                     .frame(width: hasBotResponseTemplate ? botResponseTemplateWidth : nil, alignment: .leading)
             }
+            if let onStopReadAloud {
+                ReadAloudSpeakingBadge(color: mutedTextColor, onStop: onStopReadAloud)
+            }
         }
         .padding(.horizontal, 16 * (theme?.spacingScale ?? 1))
         .padding(.vertical, 12 * (theme?.spacingScale ?? 1))
@@ -820,6 +831,18 @@ struct MessageBubble: View {
                     ? layoutDirection == .rightToLeft
                     : layoutDirection == .leftToRight))
         .clipped()
+        .overlay { speakingOutline }
+    }
+    private var mutedTextColor: Color { Color(hexString: theme?.mutedTextColor ?? "#64748B") }
+    /// The Web SDK's `.chat-speech-speaking` outline: 2 pt, accent at 45%, 2 pt outside the bubble.
+    @ViewBuilder private var speakingOutline: some View {
+        if onStopReadAloud != nil {
+            RoundedRectangle(cornerRadius: CGFloat(theme?.messageBubbleRadius ?? 16) + 3, style: .continuous)
+                .strokeBorder(Color(hexString: theme?.primaryColor ?? "#0066FF").opacity(0.45), lineWidth: 2)
+                .padding(-4)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
     }
     private var templateContext: RichTemplateContext {
         RichTemplateContext(
