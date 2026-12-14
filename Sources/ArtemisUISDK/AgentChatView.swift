@@ -673,12 +673,9 @@ struct MessageBubble: View {
                 ZStack(alignment: isUser ? .trailing : .leading) {
                     bubble
                         .frame(
+                            // Plain-text bot replies use the same width as other bot bubbles.
                             maxWidth: max(
-                                1,
-                                isUser || hasBotResponseTemplate
-                                    ? rowWidth
-                                    : (isTextOnlyAssistantResponse ? rowWidth * 0.75 : rowWidth - 40)
-                            ),
+                                1, isUser || hasBotResponseTemplate ? rowWidth : rowWidth - 40),
                             alignment: isUser ? .trailing : .leading
                         )
                         .simultaneousGesture(TapGesture().onEnded { timestampInteracting.toggle() })
