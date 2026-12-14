@@ -343,10 +343,7 @@ public struct AgentChatView: View {
     }
 
     @MainActor private func dismissChatKeyboard() {
-        #if os(iOS)
-            UIApplication.shared.sendAction(
-                #selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-        #endif
+        ChatKeyboard.dismiss()
     }
 
     private func confirmMinimizeChat() {
@@ -575,6 +572,7 @@ private struct EmptyState: View {
 
 struct MessageBubble: View {
     @Environment(\.chatStrings) private var strings
+    @Environment(\.chatKeyboardDismisser) private var dismissKeyboard
     @Environment(\.layoutDirection) private var layoutDirection
     let message: Message
     let rowWidth: CGFloat
@@ -683,6 +681,7 @@ struct MessageBubble: View {
                             alignment: isUser ? .trailing : .leading
                         )
                         .simultaneousGesture(TapGesture().onEnded { timestampInteracting.toggle() })
+                        .onTapGesture { dismissKeyboardForMessageTap() }
                 }
                 .transition(.opacity)
                 .frame(width: rowWidth, alignment: isUser ? .trailing : .leading)
@@ -694,6 +693,7 @@ struct MessageBubble: View {
                         alignment: .leading)
                     .padding(.top, hasBubbleContent ? 4 : 0)
                     .simultaneousGesture(TapGesture().onEnded { timestampInteracting.toggle() })
+                    .onTapGesture { dismissKeyboardForMessageTap() }
             }
             if shouldShowAnsweredByAI {
                 HStack(spacing: 4) {
@@ -740,6 +740,13 @@ struct MessageBubble: View {
                 )
                 .frame(width: rowWidth, alignment: isUser ? .trailing : .leading)
         }
+    }
+    /// Hides the keyboard for a tap on the message itself. This is an exclusive tap
+    /// gesture, so buttons, links, and fields inside the message win and keep the
+    /// keyboard. (The timestamp gesture is simultaneous, so it cannot be used here:
+    /// it also fires for taps on buttons inside the message.)
+    private func dismissKeyboardForMessageTap() {
+        if let dismissKeyboard { dismissKeyboard() } else { ChatKeyboard.dismiss() }
     }
     private var bubble: some View {
         VStack(alignment: .leading, spacing: 8) {

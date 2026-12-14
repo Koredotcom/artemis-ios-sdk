@@ -102,7 +102,7 @@ struct ChatFooterView: View {
                 #if canImport(UIKit)
                     GrowingChatInput(
                         text: $text, enabled: enabled, font: font ?? theme?.fontFamily,
-                        color: UIColor(composerTextColor), onSend: onSend,
+                        color: UIColor(composerTextColor),
                         accessibilityLabel: strings("Message"), fontSize: theme?.baseFontSize ?? 16
                     )
                     .frame(maxWidth: .infinity, minHeight: 30)
@@ -413,7 +413,6 @@ private struct AnimatedWaveform: View {
         let enabled: Bool
         let font: String?
         let color: UIColor
-        let onSend: () -> Void
         var accessibilityLabel: String = "Message"
         var fontSize: Double = 16
         func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -423,7 +422,8 @@ private struct AnimatedWaveform: View {
             view.delegate = context.coordinator
             view.textContainerInset = UIEdgeInsets(top: 5, left: 0, bottom: 5, right: 0)
             view.textContainer.lineFragmentPadding = 0
-            view.returnKeyType = .send
+            // Return inserts a new line; the Send button sends.
+            view.returnKeyType = .default
             view.accessibilityLabel = accessibilityLabel
             view.isScrollEnabled = true
             view.showsVerticalScrollIndicator = false
@@ -481,12 +481,7 @@ private struct AnimatedWaveform: View {
             func textView(
                 _ view: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String
             ) -> Bool {
-                if text == "\n" {
-                    view.resignFirstResponder()
-                    if parent.enabled { parent.onSend() }
-                    return false
-                }
-                return parent.enabled
+                parent.enabled
             }
         }
     }

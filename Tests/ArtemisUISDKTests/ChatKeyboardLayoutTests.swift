@@ -34,7 +34,7 @@
             XCTAssertTrue(composer.isFirstResponder)
         }
 
-        @MainActor func testKeyboardSendKeyDismissesAndSends() async throws {
+        @MainActor func testReturnKeyInsertsNewLineWithoutSending() async throws {
             let state = KeyboardFixtureState()
             let controller = UIHostingController(rootView: KeyboardNavigationFixture(state: state))
             let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
@@ -45,15 +45,39 @@
             try await settle()
             let composer = try XCTUnwrap(find(UITextView.self, in: controller.view))
             XCTAssertTrue(composer.becomeFirstResponder())
+            XCTAssertEqual(composer.returnKeyType, .default)
             let range = NSRange(location: (composer.text as NSString).length, length: 0)
-            XCTAssertEqual(composer.delegate?.textView?(composer, shouldChangeTextIn: range, replacementText: "\n"), false)
+            XCTAssertEqual(composer.delegate?.textView?(composer, shouldChangeTextIn: range, replacementText: "\n"), true)
+            composer.insertText("\nSecond line")
             try await settle()
-            XCTAssertEqual(state.sentCount, 1)
-            XCTAssertTrue(state.isSending)
-            XCTAssertFalse(composer.isFirstResponder)
+            XCTAssertEqual(state.text, "Hello\nSecond line")
+            XCTAssertEqual(state.sentCount, 0)
+            XCTAssertFalse(state.isSending)
+            XCTAssertTrue(composer.isFirstResponder)
         }
 
-        @MainActor func testKeyboardSendKeyDismissesWithEmptyOrPendingDraft() async throws {
+        @MainActor func testTranscriptTapDismissalResignsTheComposerAndKeepsTheDraft() async throws {
+            let state = KeyboardFixtureState()
+            let controller = UIHostingController(rootView: KeyboardNavigationFixture(state: state))
+            let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+            window.rootViewController = controller
+            window.makeKeyAndVisible()
+            defer { window.isHidden = true; window.rootViewController = nil }
+            state.text = "Draft"
+            try await settle()
+            let composer = try XCTUnwrap(find(UITextView.self, in: controller.view))
+            XCTAssertTrue(composer.becomeFirstResponder())
+            // The transcript's tap handler: resigns inputs in the chat's own window.
+            let dismisser = ChatKeyboardDismisser()
+            dismisser.anchor = controller.view
+            dismisser()
+            try await settle()
+            XCTAssertFalse(composer.isFirstResponder)
+            XCTAssertEqual(state.text, "Draft")
+            XCTAssertEqual(state.sentCount, 0)
+        }
+
+        @MainActor func testReturnKeyNeverSendsAnEmptyOrPendingDraft() async throws {
             let state = KeyboardFixtureState()
             let controller = UIHostingController(rootView: KeyboardNavigationFixture(state: state))
             let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
@@ -68,9 +92,9 @@
                 try await settle()
                 XCTAssertTrue(composer.becomeFirstResponder())
                 let range = NSRange(location: (composer.text as NSString).length, length: 0)
-                XCTAssertEqual(composer.delegate?.textView?(composer, shouldChangeTextIn: range, replacementText: "\n"), false)
+                XCTAssertEqual(composer.delegate?.textView?(composer, shouldChangeTextIn: range, replacementText: "\n"), true)
                 try await settle()
-                XCTAssertFalse(composer.isFirstResponder)
+                XCTAssertTrue(composer.isFirstResponder)
                 XCTAssertEqual(state.sentCount, 0)
                 XCTAssertEqual(state.text, pending ? "Draft" : "")
             }

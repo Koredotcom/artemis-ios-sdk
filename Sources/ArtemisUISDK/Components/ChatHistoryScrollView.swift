@@ -27,6 +27,7 @@ struct ChatHistoryScrollView<Content: View>: View {
     @ViewBuilder let content: (CGFloat) -> Content
     @State private var followsLatest = true
     @State private var metrics = ChatScrollMetrics()
+    @State private var keyboard = ChatKeyboardDismisser()
     @Namespace private var coordinateSpace
     private enum Anchor: Hashable { case bottom }
     var body: some View {
@@ -50,6 +51,9 @@ struct ChatHistoryScrollView<Content: View>: View {
                         })
                 }
                 .coordinateSpace(name: coordinateSpace)
+                // A tap on the transcript, including empty space, hides the keyboard;
+                // buttons and other controls in messages handle their own taps.
+                .dismissesChatKeyboardOnTap(keyboard)
                 .simultaneousGesture(
                     DragGesture().onChanged { _ in
                         metrics.dragging = true
@@ -90,6 +94,7 @@ struct ChatHistoryScrollView<Content: View>: View {
             $0.animation = nil
             $0.disablesAnimations = true
         }
+        .chatKeyboardAnchor(keyboard)
     }
 
     private func updateFollowing(bottom: CGFloat, viewportHeight: CGFloat) {
