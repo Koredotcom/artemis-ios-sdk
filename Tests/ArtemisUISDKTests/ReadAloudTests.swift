@@ -24,6 +24,11 @@ final class ReadAloudTests: XCTestCase {
                 .features.enableTextToSpeech)
     }
 
+    func testMinimizeButtonIsShownByDefaultAndTheParentCanHideIt() {
+        XCTAssertTrue(ChatUIOptions().showMinimizeButton)
+        XCTAssertFalse(ChatUIOptions(showMinimizeButton: false).showMinimizeButton)
+    }
+
     // MARK: Chat client gating
 
     @MainActor func testReadAloudAvailabilityNeedsTheHostFlagAndTheRuntimeCapability() {

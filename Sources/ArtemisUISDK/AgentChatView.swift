@@ -359,17 +359,21 @@ public struct AgentChatView: View {
             headerBuilder(
                 ChatHeaderContext(
                     title: title, theme: model.theme, onMinimize: minimizeChat, onClose: closeChat,
-                    statusText: headerStatusText, canMinimize: handle != nil,
+                    statusText: headerStatusText, canMinimize: showsMinimizeButton,
                     readAloudAvailable: model.readAloudAvailable,
                     readAloudEnabled: model.readAloudEnabled,
                     onToggleReadAloud: readAloudToggleAction))
         } else {
             ChatHeaderView(
                 title: title, theme: model.theme, onClose: closeChat, statusText: headerStatusText,
-                onMinimize: handle == nil ? nil : minimizeChat,
+                onMinimize: showsMinimizeButton ? minimizeChat : nil,
                 readAloudEnabled: model.readAloudEnabled,
                 onToggleReadAloud: readAloudToggleAction)
         }
+    }
+    /// Minimizing needs a retained handle; the parent app can also hide the button.
+    private var showsMinimizeButton: Bool {
+        handle != nil && options.showMinimizeButton
     }
     /// The speaker toggle's action, or nil to hide it.
     private var readAloudToggleAction: (() -> Void)? {

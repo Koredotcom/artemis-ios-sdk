@@ -25,12 +25,16 @@ public struct ChatUIOptions: Sendable, Equatable {
     public var timestamps: MessageTimestampSettings?
     public var appearance: ChatAppearance
     public var closeOrMinimizePopup: CloseOrMinimizePopupConfiguration
+    /// Show the header's Minimize button when the chat is opened with an `AgentChatHandle`.
+    /// Set to false to hide it. The Close button is not affected.
+    public var showMinimizeButton: Bool
 
     public init(
         enableMessageFeedback: Bool = false, feedbackCommentMaxLength: Int = 500,
         timestamps: MessageTimestampSettings? = nil, strings: ChatStrings? = nil,
         appearance: ChatAppearance = .light,
-        closeOrMinimizePopup: CloseOrMinimizePopupConfiguration = .init()
+        closeOrMinimizePopup: CloseOrMinimizePopupConfiguration = .init(),
+        showMinimizeButton: Bool = true
     ) {
         self.enableMessageFeedback = enableMessageFeedback
         self.timestamps = timestamps
@@ -38,6 +42,7 @@ public struct ChatUIOptions: Sendable, Equatable {
         self.feedbackCommentMaxLength = min(4000, max(1, feedbackCommentMaxLength))
         self.appearance = appearance
         self.closeOrMinimizePopup = closeOrMinimizePopup
+        self.showMinimizeButton = showMinimizeButton
     }
 }
 

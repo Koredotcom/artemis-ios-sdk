@@ -351,6 +351,8 @@ let options = ChatUIOptions(
 )
 ```
 
+The header Minimize button appears when the chat is opened with an `AgentChatHandle`. Hide it with `ChatUIOptions(showMinimizeButton: false)`; the Close button is unaffected, and `ChatHeaderContext.canMinimize` is false for custom headers.
+
 Ordinary assistant-message thumbs feedback is opt-in at the UI layer and also respects `FeaturesConfig.enableFeedback`:
 
 ```swift

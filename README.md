@@ -422,6 +422,16 @@ let options = ChatUIOptions(
 )
 ```
 
+When the chat is opened with an `AgentChatHandle`, the header shows a Minimize
+button. The parent app can hide it; the Close button stays:
+
+```swift
+let options = ChatUIOptions(showMinimizeButton: false)
+```
+
+Custom `ChatHeaderBuilder` implementations receive the same setting as
+`ChatHeaderContext.canMinimize`.
+
 Popup labels are supplied by the SDK's `Localizable.strings` resource and can
 be localized by adding the corresponding locale resource to the SDK. English
 is the default. The parent app can select a bundled language through the
