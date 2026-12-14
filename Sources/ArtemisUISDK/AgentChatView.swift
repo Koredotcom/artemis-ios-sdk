@@ -167,40 +167,45 @@ public struct AgentChatView: View {
                             ).id(message.id)
                         }
                     } else {
-                        MessageBubble(
-                            message: message, rowWidth: rowWidth, fonts: fonts, theme: model.theme,
-                            templateRegistry: templateRegistry, onSubmitAction: model.submitAction,
-                            onSubmitFeedback: model.submitFeedback,
-                            attachments: model.attachments(for: message),
-                            resolveAttachment: model.attachmentDownloadURL,
-                            performAction: {
-                                try await model.performAction(
-                                    $0, value: $1, formData: $2, renderId: $3, displayText: $4)
-                            },
-                            sendFeedback: {
-                                try await model.sendFeedback(
-                                    $0, ratingType: $1, ratingValue: $2, actionRenderId: $3)
-                            },
-                            sendRichFeedback: {
-                                try await model.sendFeedback(
-                                    $0, ratingType: $1, ratingValue: $2, actionRenderId: $0,
-                                    feedbackText: $3, followUpRating: $4, followUpText: $5)
-                            },
-                            deepLinkBaseURL: model.connectionEndpoint,
-                            onInternalDeepLink: emitDeepLinkAndMinimize,
-                            presentation: model.presentation, showCitations: model.citationsEnabled,
-                            showAgentLinks: model.contactCenterEnabled,
-                            showAnsweredByAI: model.showAnsweredByAI,
-                            enableMessageFeedback: options.enableMessageFeedback && model.feedbackEnabled,
-                            feedbackState: options.enableMessageFeedback && message.role == .assistant
-                                ? model.presentation.feedback(for: message.id) : nil,
-                            feedbackEnabled: model.status == .connected,
-                            feedbackCommentMaxLength: options.feedbackCommentMaxLength,
-                            timestampSettings: options.timestamps,
-                            submitMessageFeedback: { rating, comment in
-                                try await model.sendMessageFeedback(message.id, rating: rating, comment: comment)
+                        VStack(alignment: .leading, spacing: 4) {
+                            MessageBubble(
+                                message: message, rowWidth: rowWidth, fonts: fonts, theme: model.theme,
+                                templateRegistry: templateRegistry, onSubmitAction: model.submitAction,
+                                onSubmitFeedback: model.submitFeedback,
+                                attachments: model.attachments(for: message),
+                                resolveAttachment: model.attachmentDownloadURL,
+                                performAction: {
+                                    try await model.performAction(
+                                        $0, value: $1, formData: $2, renderId: $3, displayText: $4)
+                                },
+                                sendFeedback: {
+                                    try await model.sendFeedback(
+                                        $0, ratingType: $1, ratingValue: $2, actionRenderId: $3)
+                                },
+                                sendRichFeedback: {
+                                    try await model.sendFeedback(
+                                        $0, ratingType: $1, ratingValue: $2, actionRenderId: $0,
+                                        feedbackText: $3, followUpRating: $4, followUpText: $5)
+                                },
+                                deepLinkBaseURL: model.connectionEndpoint,
+                                onInternalDeepLink: emitDeepLinkAndMinimize,
+                                presentation: model.presentation, showCitations: model.citationsEnabled,
+                                showAgentLinks: model.contactCenterEnabled,
+                                showAnsweredByAI: model.showAnsweredByAI,
+                                enableMessageFeedback: options.enableMessageFeedback && model.feedbackEnabled,
+                                feedbackState: options.enableMessageFeedback && message.role == .assistant
+                                    ? model.presentation.feedback(for: message.id) : nil,
+                                feedbackEnabled: model.status == .connected,
+                                feedbackCommentMaxLength: options.feedbackCommentMaxLength,
+                                timestampSettings: options.timestamps,
+                                submitMessageFeedback: { rating, comment in
+                                    try await model.sendMessageFeedback(message.id, rating: rating, comment: comment)
+                                }
+                            )
+                            if model.readAloudSpeakingMessageId == message.id {
+                                ReadAloudSpeakingBadge(theme: model.theme, onStop: model.stopReadAloud)
                             }
-                        )
+                        }
                         .id(message.id)
                     }
                 }
@@ -287,6 +292,7 @@ public struct AgentChatView: View {
         .onDisappear {
             if handle?.isMinimized == true {
                 model.cancelDictation()
+                model.suspendReadAloud()
             } else if !model.presentation.isVideoFullscreenPresented {
                 model.stop()
             }
@@ -296,6 +302,7 @@ public struct AgentChatView: View {
                 model.refreshAfterForeground()
             } else if phase == .background {
                 model.cancelDictation()
+                model.suspendReadAloud()
             }
         }
         .onChange(of: colorScheme) { model.updateAppearance(isDark: $0 == .dark) }
@@ -352,12 +359,23 @@ public struct AgentChatView: View {
             headerBuilder(
                 ChatHeaderContext(
                     title: title, theme: model.theme, onMinimize: minimizeChat, onClose: closeChat,
-                    statusText: headerStatusText, canMinimize: handle != nil))
+                    statusText: headerStatusText, canMinimize: handle != nil,
+                    readAloudAvailable: model.readAloudAvailable,
+                    readAloudEnabled: model.readAloudEnabled,
+                    onToggleReadAloud: readAloudToggleAction))
         } else {
             ChatHeaderView(
                 title: title, theme: model.theme, onClose: closeChat, statusText: headerStatusText,
-                onMinimize: handle == nil ? nil : minimizeChat)
+                onMinimize: handle == nil ? nil : minimizeChat,
+                readAloudEnabled: model.readAloudEnabled,
+                onToggleReadAloud: readAloudToggleAction)
         }
+    }
+    /// The speaker toggle's action, or nil to hide it.
+    private var readAloudToggleAction: (() -> Void)? {
+        guard model.readAloudAvailable else { return nil }
+        let model = model
+        return { model.toggleReadAloud() }
     }
     private var headerStatusText: String {
         switch model.status {

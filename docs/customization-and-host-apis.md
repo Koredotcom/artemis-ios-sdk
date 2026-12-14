@@ -115,7 +115,7 @@ The `SDKConfiguration` value groups connection settings with these supported con
 | `performance` | Low-power mode, reduced animations, image quality, history pagination, and avatar prefetching. |
 | `accessibility` | Screen-reader setting, minimum touch target, high contrast, and haptics. |
 | `theme` | Base colors, border radius, font family, dark-mode default, timestamp formats, and phone-number link behavior. |
-| `features` | Rich content, Markdown, carousel, KPI cards, forms, quick replies, voice, file upload, feedback, activity updates, attachments, Contact Center, history, citations, and AI attribution. |
+| `features` | Rich content, Markdown, carousel, KPI cards, forms, quick replies, voice, file upload, feedback, activity updates, attachments, Contact Center, history, citations, AI attribution, and text-to-speech (`enableTextToSpeech`, off by default). |
 | `localization` | Default, supported, and fallback locales plus host-provided string overrides. |
 | `security` | TLS enforcement, certificate validation, and optional certificate pinning. |
 | `session` | Idle timeout, end-on-idle, stale-session refresh, and end-session-on-close behavior. |
@@ -363,6 +363,8 @@ let options = ChatUIOptions(
 The comment limit is clamped to 1–4,000 characters. Runtime rich-content feedback templates are rendered separately from ordinary message thumbs feedback.
 
 Enable the localized “Answered by AI” attribution with `FeaturesConfig(showAnsweredByAI: true)` or YAML `features.show_answered_by_ai: true`. The attribution is shown for completed assistant responses, not human-agent messages.
+
+Reading replies aloud (text-to-speech) is off by default. Enable it with `FeaturesConfig(enableTextToSpeech: true)` or YAML `features.enable_text_to_speech: true`. The header speaker toggle is shown only when the flag is on and the Runtime session advertises `chatSpeech.readAloud`; the toggle itself starts off until the user turns it on. With the flag off, `ChatSpeechAvailability.readAloud` is always `false`, read-aloud server frames are ignored, and `sendChatSpeechMessage(.speakRequest)` or `.speakStop` throws.
 
 ## 4. Built-in and custom message templates
 

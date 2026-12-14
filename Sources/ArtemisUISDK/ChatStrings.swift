@@ -95,6 +95,13 @@ public struct ChatStrings: Sendable, Equatable {
         "Voice is busy with another request. Try again.": "Voice is busy with another request. Try again.",
         "Your audio could not be used. Try again.": "Your audio could not be used. Try again.",
         "The speech service is not responding. Please type your message.": "The speech service is not responding. Please type your message.",
+        "Read replies aloud": "Read replies aloud",
+        "Speaking…": "Speaking…",
+        "Stop reading": "Stop reading",
+        "On": "On",
+        "Off": "Off",
+        "Replies will be read aloud.": "Replies will be read aloud.",
+        "Replies will not be read aloud.": "Replies will not be read aloud.",
         "No agent is available right now. You are back with the AI assistant.":
             "No agent is available right now. You are back with the AI assistant.",
         "Answered by AI": "Answered by AI",

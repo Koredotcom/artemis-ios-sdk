@@ -7,6 +7,9 @@ struct ChatHeaderView: View {
     let onClose: () -> Void
     var statusText: String = ""
     var onMinimize: (() -> Void)? = nil
+    /// Shown only when read-aloud is available for this session.
+    var readAloudEnabled: Bool = false
+    var onToggleReadAloud: (() -> Void)? = nil
 
     var body: some View {
         HStack(spacing: 12) {
@@ -25,6 +28,7 @@ struct ChatHeaderView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             HStack(spacing: 0) {
+                if let onToggleReadAloud { speakerToggle(action: onToggleReadAloud) }
                 if let onMinimize { control("minus", label: "Minimize chat", action: onMinimize) }
                 control("xmark", label: "Close chat", action: onClose)
             }
@@ -40,6 +44,18 @@ struct ChatHeaderView: View {
                 Rectangle())
         }
         .buttonStyle(.plain).accessibilityLabel(strings(label))
+    }
+    private func speakerToggle(action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: readAloudEnabled ? "speaker.wave.2.fill" : "speaker.slash")
+                .font(.system(size: 18))
+                .frame(width: 48, height: 48)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(strings("Read replies aloud"))
+        .accessibilityValue(strings(readAloudEnabled ? "On" : "Off"))
+        .accessibilityAddTraits(readAloudEnabled ? .isSelected : [])
     }
     private var headerText: Color { Color(hexString: theme?.headerTextColor ?? "#FFFFFF") }
 }

@@ -303,8 +303,12 @@ extension ChatClientDelegate {
                 emit(.agentTransferChanged(.none))
             }
             currentSessionId = session
-            chatSpeechAvailability = ChatSpeechNormalizer.availability(
+            let runtimeSpeech = ChatSpeechNormalizer.availability(
                 (raw["capabilities"] as? [String: Any])?["chatSpeech"])
+            // Read-aloud needs both the Runtime capability and the host's opt-in.
+            chatSpeechAvailability = ChatSpeechAvailability(
+                dictation: runtimeSpeech.dictation,
+                readAloud: runtimeSpeech.readAloud && config.features.enableTextToSpeech)
             delegate?.chatClient(self, didReceive: chatSpeechAvailability)
             redaction =
                 (raw["capabilities"] as? [String: Any])?["liveUserInputRedaction"] as? Bool == true
@@ -325,6 +329,11 @@ extension ChatClientDelegate {
             if let event = ChatSpeechNormalizer.event(message) {
                 delegate?.chatClient(self, didReceive: event)
             }
+        case "speak_audio_chunk", "speak_end", "speak_error":
+            guard config.features.enableTextToSpeech,
+                let event = ChatSpeechNormalizer.event(message)
+            else { return }
+            delegate?.chatClient(self, didReceive: event)
         case "response_start":
             guard let id, !cancelled.contains(id) else { return }
             activeResponse = id
@@ -467,6 +476,9 @@ extension ChatClientDelegate {
 
     func sendChatSpeechMessage(_ message: ChatSpeechClientMessage) throws {
         guard sessionManager.isConnected() else { throw ChatClientError.notConnected }
+        if message.isReadAloud, !config.features.enableTextToSpeech {
+            throw ChatClientError.textToSpeechDisabled
+        }
         try sessionManager.send(.raw(message.payload))
     }
 
@@ -862,7 +874,7 @@ private struct PendingFeedback {
 }
 
 enum ChatClientError: Error, LocalizedError {
-    case notConnected, emptyActionId, emptyMessageId, feedbackAlreadyPending
+    case notConnected, emptyActionId, emptyMessageId, feedbackAlreadyPending, textToSpeechDisabled
     case feedbackTimeout(TimeInterval)
     case serverError(String)
     case historyRequestFailed(status: Int)
@@ -872,6 +884,7 @@ enum ChatClientError: Error, LocalizedError {
         case .emptyActionId: return "actionId must not be empty"
         case .emptyMessageId: return "messageId must not be empty"
         case .feedbackAlreadyPending: return "Feedback is already pending"
+        case .textToSpeechDisabled: return "Text-to-speech is not enabled in SDK configuration"
         case .feedbackTimeout: return "The server did not respond. Please retry."
         case .serverError(let text): return text
         case .historyRequestFailed(let status): return "History request failed (\(status))"

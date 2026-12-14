@@ -12,12 +12,16 @@ public struct ChatSpeechAvailability: Sendable, Equatable {
     }
 }
 
-/// Dictation frames sent to the Runtime chat speech service.
+/// Dictation and read-aloud frames sent to the Runtime chat speech service.
 public enum ChatSpeechClientMessage: Sendable {
     case dictationStart(requestId: String)
     case dictationAudio(dictationId: String, seq: Int, audio: String)
     case dictationStop(dictationId: String)
     case dictationCancel(dictationId: String)
+    /// Ask the Runtime to read a final assistant message aloud.
+    case speakRequest(messageId: String)
+    /// Stop reading aloud. Without a message ID, stops whatever is being read.
+    case speakStop(messageId: String?)
 
     var payload: [String: Any] {
         switch self {
@@ -29,19 +33,47 @@ public enum ChatSpeechClientMessage: Sendable {
             return ["type": "dictation_stop", "dictationId": dictationId]
         case .dictationCancel(let dictationId):
             return ["type": "dictation_cancel", "dictationId": dictationId]
+        case .speakRequest(let messageId):
+            return ["type": "speak_request", "messageId": messageId]
+        case .speakStop(let messageId):
+            var payload: [String: Any] = ["type": "speak_stop"]
+            if let messageId { payload["messageId"] = messageId }
+            return payload
+        }
+    }
+
+    var isReadAloud: Bool {
+        switch self {
+        case .speakRequest, .speakStop: return true
+        default: return false
         }
     }
 }
 
-/// Server events for Runtime-backed chat dictation.
+/// Server events for Runtime-backed chat dictation and read-aloud.
 public enum ChatSpeechEvent: Sendable {
     case started(requestId: String, dictationId: String, maxDurationMs: Int, warnAtMs: Int)
     case partial(dictationId: String, seq: Int, text: String, stableText: String?)
     case final(dictationId: String, text: String, reason: String)
     case error(dictationId: String?, requestId: String?, code: String, message: String, retryAfterMs: Int?)
+    /// Read-aloud audio: base64 PCM16, 24 kHz, mono (`pcm_24000`).
+    case speakAudioChunk(messageId: String, seq: Int, audio: String)
+    /// The Runtime finished (`completed`) or stopped (`stopped`) reading a message.
+    case speakEnd(messageId: String, reason: String)
+    case speakError(messageId: String?, code: String, message: String, retryAfterMs: Int?)
 }
 
 enum ChatSpeechNormalizer {
+    static let errorCodes: Set<String> = [
+        "CHAT_SPEECH_UNAVAILABLE", "CHAT_SPEECH_RATE_LIMITED", "CHAT_SPEECH_BUDGET_EXCEEDED",
+        "CHAT_SPEECH_BUSY", "CHAT_SPEECH_NOT_FOUND", "CHAT_SPEECH_PROVIDER_FAILED",
+        "CHAT_SPEECH_TIMEOUT", "CHAT_SPEECH_INVALID_AUDIO",
+    ]
+    static let serverMessageTypes: Set<String> = [
+        "dictation_started", "dictation_partial", "dictation_final", "dictation_error",
+        "speak_audio_chunk", "speak_end", "speak_error",
+    ]
+
     static func availability(_ value: Any?) -> ChatSpeechAvailability {
         guard let record = value as? [String: Any],
             let dictation = bool(record["dictation"]),
@@ -84,20 +116,45 @@ enum ChatSpeechNormalizer {
             return .final(dictationId: dictationId, text: text, reason: reason)
 
         case "dictation_error":
-            guard let code = raw["code"] as? String,
-                ["CHAT_SPEECH_UNAVAILABLE", "CHAT_SPEECH_RATE_LIMITED", "CHAT_SPEECH_BUDGET_EXCEEDED",
-                 "CHAT_SPEECH_BUSY", "CHAT_SPEECH_NOT_FOUND", "CHAT_SPEECH_PROVIDER_FAILED",
-                 "CHAT_SPEECH_TIMEOUT", "CHAT_SPEECH_INVALID_AUDIO"].contains(code)
-            else { return nil }
+            guard let code = raw["code"] as? String, errorCodes.contains(code) else { return nil }
             return .error(
                 dictationId: nonEmptyString(raw["dictationId"]),
                 requestId: nonEmptyString(raw["requestId"]), code: code,
                 message: raw["message"] as? String ?? "",
                 retryAfterMs: integer(raw["retryAfterMs"]).flatMap { $0 > 0 ? $0 : nil })
 
+        case "speak_audio_chunk":
+            guard let messageId = nonEmptyString(raw["messageId"]),
+                let seq = integer(raw["seq"]), seq >= 0,
+                let audio = nonEmptyString(raw["audio"]),
+                raw["format"] as? String == "pcm_24000"
+            else { return nil }
+            return .speakAudioChunk(messageId: messageId, seq: seq, audio: audio)
+
+        case "speak_end":
+            guard let messageId = nonEmptyString(raw["messageId"]),
+                let reason = raw["reason"] as? String,
+                reason == "completed" || reason == "stopped"
+            else { return nil }
+            return .speakEnd(messageId: messageId, reason: reason)
+
+        case "speak_error":
+            guard let code = raw["code"] as? String, errorCodes.contains(code) else { return nil }
+            return .speakError(
+                messageId: nonEmptyString(raw["messageId"]), code: code,
+                message: raw["message"] as? String ?? "",
+                retryAfterMs: retryAfter(raw["retryAfterMs"]))
+
         default:
             return nil
         }
+    }
+
+    private static func retryAfter(_ value: Any?) -> Int? {
+        guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+            number.doubleValue.isFinite, number.doubleValue > 0
+        else { return nil }
+        return Int(number.doubleValue.rounded(.up))
     }
 
     private static func nonEmptyString(_ value: Any?) -> String? {

@@ -26,10 +26,18 @@ public struct ChatHeaderContext {
     /// Empty while connected; populated while connecting or disconnected.
     public let statusText: String
     public let canMinimize: Bool
+    /// Show a speaker toggle: the host enabled text-to-speech and the session supports it.
+    public let readAloudAvailable: Bool
+    /// The speaker toggle's state.
+    public let readAloudEnabled: Bool
+    /// Flip the speaker toggle. Nil when read-aloud is not available.
+    public let onToggleReadAloud: (() -> Void)?
     public init(
         title: String, theme: ChatTheme?, onMinimize: @escaping () -> Void,
         onClose: @escaping () -> Void,
-        statusText: String = "", canMinimize: Bool = false
+        statusText: String = "", canMinimize: Bool = false,
+        readAloudAvailable: Bool = false, readAloudEnabled: Bool = false,
+        onToggleReadAloud: (() -> Void)? = nil
     ) {
         self.title = title
         self.theme = theme
@@ -37,6 +45,9 @@ public struct ChatHeaderContext {
         self.onClose = onClose
         self.statusText = statusText
         self.canMinimize = canMinimize
+        self.readAloudAvailable = readAloudAvailable
+        self.readAloudEnabled = readAloudEnabled
+        self.onToggleReadAloud = onToggleReadAloud
     }
 }
 public typealias ChatHeaderBuilder = @MainActor (ChatHeaderContext) -> AnyView
@@ -510,6 +521,13 @@ public enum AgentChatUI {
     @Published public private(set) var dictationNotice: String?
     @Published public private(set) var dictationWarning = false
     @Published public private(set) var dictationElapsedSeconds = 0
+    /// True when the host enabled `FeaturesConfig.enableTextToSpeech` and the
+    /// Runtime session advertises `chatSpeech.readAloud`.
+    @Published public private(set) var readAloudAvailable = false
+    /// The user's speaker toggle. Off until the user turns it on.
+    @Published public private(set) var readAloudEnabled = false
+    /// The assistant message currently being read aloud, if any.
+    @Published public private(set) var readAloudSpeakingMessageId: String?
     @Published public internal(set) var pendingAttachments: [ChatAttachment] = []
     @Published public internal(set) var attachmentDrafts: [AttachmentDraft] = []
     @Published public internal(set) var isUploadingAttachment = false
@@ -548,7 +566,23 @@ public enum AgentChatUI {
         private var dictationStartSent = false
         private var dictationStopRequested = false
         private var dictationDisabledForSession = false
+        private var dictationEchoGuardUntil: Date?
     #endif
+    private var readAloudRuntimeAvailable = false
+    private var readAloudDisabledForSession = false
+    private lazy var readAloud = ChatReadAloudQueue(
+        send: { [weak self] frame in
+            guard let sdk = self?.sdk else { return false }
+            do {
+                try sdk.sendChatSpeechMessage(frame)
+                return true
+            } catch {
+                return false
+            }
+        },
+        makePlayer: { [weak self] in self?.makeReadAloudPlayer() },
+        onChange: { [weak self] in self?.syncReadAloudState() },
+        onError: { [weak self] code, _ in self?.handleReadAloudError(code) })
     #if os(iOS)
         private var contactCenterCancellable: AnyCancellable?
         private var networkPathMonitor: NWPathMonitor?
@@ -739,6 +773,7 @@ public enum AgentChatUI {
 
             case .incomingCall(let call):
                 cancelDictation()
+                suspendReadAloud()
                 guard contactCenterEnabled else { return }
                 if let existing = contactCenterCall, contactCenterCallStatus != .idle,
                     existing.callId != call.callId
@@ -1072,6 +1107,11 @@ public enum AgentChatUI {
                 contactCenterCall == nil, let sdk, sdk.isConnected()
             else { return }
 
+            // Stop reading aloud before listening, and drop the first moments of
+            // capture so the speaker is not transcribed.
+            let wasSpeaking = readAloud.stop(.dictation)
+            dictationEchoGuardUntil = wasSpeaking ? Date().addingTimeInterval(0.3) : nil
+
             let requestId = UUID().uuidString
             let capture = ChatSpeechAudioCapture()
             dictationRequestId = requestId
@@ -1234,6 +1274,10 @@ public enum AgentChatUI {
             guard let capture = dictationCapture else { return }
             let frames = capture.drainFrames()
             guard !frames.isEmpty else { return }
+            if let guardUntil = dictationEchoGuardUntil {
+                if Date() < guardUntil { return }
+                dictationEchoGuardUntil = nil
+            }
             for frame in frames {
                 guard dictationStatus != .idle else { return }
                 guard let dictationId else {
@@ -1357,6 +1401,9 @@ public enum AgentChatUI {
                 }
                 finishDictation(stopCapture: true)
                 dictationNotice = dictationErrorText(code)
+
+            case .speakAudioChunk, .speakEnd, .speakError:
+                readAloud.handle(event)
             }
         }
 
@@ -1399,6 +1446,7 @@ public enum AgentChatUI {
             dictationElapsedSeconds = 0
             dictationPartialText = ""
             dictationStatus = .idle
+            dictationEchoGuardUntil = nil
         }
 
         private func failDictation(with message: String) {
@@ -1427,9 +1475,104 @@ public enum AgentChatUI {
         #else
             chatSpeechDictationAvailable = false
         #endif
+        readAloudDisabledForSession = false
+        readAloudRuntimeAvailable = availability.readAloud
+        if !availability.readAloud { readAloud.stop(.disconnected) }
+        syncReadAloudState()
+    }
+
+    // MARK: Read-aloud (text-to-speech)
+
+    /// Turn reading replies aloud on or off. Turning it on reads each new final
+    /// assistant reply; it does nothing unless `readAloudAvailable` is true.
+    public func setReadAloud(_ enabled: Bool) {
+        if enabled {
+            guard readAloudAvailable else { return }
+            readAloud.enable()
+        } else {
+            readAloud.disable()
+        }
+        syncReadAloudState()
+        if readAloudEnabled == enabled {
+            announce(enabled ? "Replies will be read aloud." : "Replies will not be read aloud.")
+        }
+    }
+
+    public func toggleReadAloud() {
+        setReadAloud(!readAloudEnabled)
+    }
+
+    /// Stop the reply being read and drop any waiting replies. The toggle stays on.
+    public func stopReadAloud() {
+        readAloud.stop(.user)
+    }
+
+    /// Minimize, background, or an incoming call: stop reading, keep the toggle.
+    func suspendReadAloud() {
+        readAloud.stop(.close)
+    }
+
+    private func makeReadAloudPlayer() -> ChatReadAloudPlayer? {
+        #if os(iOS)
+            let player = ChatReadAloudAudioPlayer()
+            player.onInterrupted = { [weak self] in self?.readAloud.stop(.user) }
+            return player
+        #else
+            return nil
+        #endif
+    }
+
+    private func syncReadAloudState() {
+        #if os(iOS)
+            let available = readAloudRuntimeAvailable && !readAloudDisabledForSession
+        #else
+            let available = false
+        #endif
+        if readAloudAvailable != available { readAloudAvailable = available }
+        if readAloudEnabled != readAloud.isEnabled { readAloudEnabled = readAloud.isEnabled }
+        if readAloudSpeakingMessageId != readAloud.speakingMessageId {
+            readAloudSpeakingMessageId = readAloud.speakingMessageId
+        }
+    }
+
+    /// A session without read-aloud turns the toggle off; one with it keeps the toggle as it was.
+    private func refreshReadAloudAvailability() {
+        readAloudDisabledForSession = false
+        if !readAloudRuntimeAvailable { readAloud.disable() }
+        syncReadAloudState()
+    }
+
+    private func handleReadAloudError(_ code: String) {
+        if code == "CHAT_SPEECH_UNAVAILABLE" {
+            readAloudDisabledForSession = true
+            readAloud.disable()
+        }
+        #if os(iOS)
+            dictationNotice = dictationErrorText(code)
+        #endif
+        syncReadAloudState()
+    }
+
+    /// Queue a live, final assistant reply that has text. Not while dictating:
+    /// the Runtime refuses read-aloud during a dictation.
+    private func noteAssistantMessageFinal(_ message: Message) {
+        guard readAloudAvailable, message.role == .assistant,
+            !message.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else { return }
+        #if os(iOS)
+            guard dictationStatus == .idle else { return }
+        #endif
+        readAloud.enqueue(message.id)
+    }
+
+    private func announce(_ key: String) {
+        #if os(iOS)
+            UIAccessibility.post(notification: .announcement, argument: strings(key))
+        #endif
     }
 
     public func composerChanged() {
+        if !composeText.isEmpty { readAloud.stop(.typing) }
         sdk?.recordActivity()
         presenceTask?.cancel()
         try? sdk?.sendUserPresence(isTyping: !composeText.isEmpty)
@@ -1550,6 +1693,7 @@ public enum AgentChatUI {
         #if os(iOS)
             cancelDictation()
         #endif
+        readAloud.dispose()
         connectionTask?.cancel()
         connectionTask = nil
         presenceTask?.cancel()
@@ -1622,6 +1766,7 @@ public enum AgentChatUI {
             attachmentSessionId = id
             status = .connected
             errorMessage = nil
+            refreshReadAloudAvailability()
             updatePolicy()
             emitUiEvent(.connectionChanged(status: "CONNECTED"))
             emitUiEvent(.sessionStarted(sessionId: id, scope: sdk?.getSessionScope()))
@@ -1634,6 +1779,7 @@ public enum AgentChatUI {
         case .disconnected(let reason):
             status = .notConnected
             isTyping = false
+            readAloud.stop(.disconnected)
             emitTypingUiEvent(false)
             cancelAllUploads()
             #if os(iOS)
@@ -1686,10 +1832,11 @@ public enum AgentChatUI {
             emitUiEvent(.agentTransferChanged(status: state.rawValue.uppercased()))
         case .agentTransferLifecycle(let lifecycle):
             emitAgentLifecycle(lifecycle)
-        case .messageEnd:
+        case .messageEnd(_, let message):
             // Final metadata can add a tall form/table after the last text chunk.
             scrollToBottomRequest &+= 1
             activityText = nil
+            noteAssistantMessageFinal(message)
         case .responseCancelled(let id, let reason):
             activityText = nil
             emitUiEvent(.responseCancelled(messageId: id, reason: reason))

@@ -36,12 +36,14 @@ public final class AgentSDK {
         chatEventSubject.eraseToAnyPublisher()
     }
 
-    /// Publisher for Runtime chat dictation partial, final, and error events.
+    /// Publisher for Runtime chat dictation and read-aloud events.
+    /// Read-aloud events arrive only when `FeaturesConfig.enableTextToSpeech` is true.
     public var chatSpeechEvents: AnyPublisher<ChatSpeechEvent, Never> {
         chatSpeechEventSubject.eraseToAnyPublisher()
     }
 
-    /// Publisher for dictation availability advertised by each Runtime session.
+    /// Publisher for chat speech availability advertised by each Runtime session.
+    /// `readAloud` is false unless `FeaturesConfig.enableTextToSpeech` is also true.
     public var chatSpeechAvailability: AnyPublisher<ChatSpeechAvailability, Never> {
         chatSpeechAvailabilitySubject.eraseToAnyPublisher()
     }
@@ -302,7 +304,8 @@ public final class AgentSDK {
             ]))
     }
 
-    /// Send one Runtime chat dictation protocol frame.
+    /// Send one Runtime chat speech protocol frame. Read-aloud frames throw
+    /// unless `FeaturesConfig.enableTextToSpeech` is true.
     public func sendChatSpeechMessage(_ message: ChatSpeechClientMessage) throws {
         guard isConnected() else { throw AgentSDKError.notConnected }
         try chatClient.sendChatSpeechMessage(message)

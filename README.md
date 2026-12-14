@@ -242,6 +242,46 @@ Custom `ChatFooterBuilder` implementations receive `dictationAvailable`,
 `onCancelDictation` closures. The final transcript is appended to the bound
 `text` value, so custom composers can use the same editable review flow.
 
+### Read replies aloud (text-to-speech)
+
+The chat can read new assistant replies aloud, with the same behavior as the
+Web SDK. The feature is **off by default**. To turn it on, the parent app must
+set the flag explicitly:
+
+```swift
+let configuration = SDKConfiguration(
+    environment: "dev",
+    connection: ConnectionConfig(projectId: "your-project-id", endpoint: "https://runtime.example.com"),
+    features: FeaturesConfig(enableTextToSpeech: true)
+)
+```
+
+In YAML, use `features.enable_text_to_speech: true`.
+
+The speaker toggle appears in the chat header only when both of these are true:
+
+- The host set `enableTextToSpeech` to `true`.
+- The Runtime session advertises `session_start.capabilities.chatSpeech.readAloud`
+  (Voice on the channel with the Standard pipeline and speech credentials).
+
+The toggle starts off for each chat. When the user turns it on, each new final
+assistant reply with text is read aloud, one at a time and in order; history is
+never read. While a reply is read, the message shows "Speaking…" and a Stop
+button. Reading stops when the user taps Stop, turns the toggle off, types in
+the message box, starts dictation, minimizes or closes the chat, moves the app
+to the background, receives a call, or loses the connection. Speech errors
+appear in the same notice as dictation errors.
+
+Audio is played on the `.playback` audio session category with the
+`.spokenAudio` mode, which ducks other audio. The previous category is restored
+when reading ends. A background audio mode is not needed.
+
+Custom `ChatHeaderBuilder` implementations receive `readAloudAvailable`,
+`readAloudEnabled`, and `onToggleReadAloud` in `ChatHeaderContext`. Hosts that
+build their own UI on `AgentChatViewModel` can call `setReadAloud(_:)`,
+`toggleReadAloud()`, and `stopReadAloud()`, and observe `readAloudAvailable`,
+`readAloudEnabled`, and `readAloudSpeakingMessageId`.
+
 ### Built-in rich templates
 
 The native SDK parses and renders the following rich-content keys from

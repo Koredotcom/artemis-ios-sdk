@@ -419,6 +419,9 @@ public struct FeaturesConfig: Sendable {
     public let sendAllDeepLink: Bool
     /// Opt in to the assistant attribution displayed below completed AI messages.
     public let showAnsweredByAI: Bool
+    /// Opt in to reading assistant replies aloud (text-to-speech). Off by default.
+    /// The speaker toggle also needs the Runtime's `chatSpeech.readAloud` session capability.
+    public let enableTextToSpeech: Bool
 
     public static let `default` = FeaturesConfig()
 
@@ -438,7 +441,8 @@ public struct FeaturesConfig: Sendable {
         enableHistory: Bool = true,
         enableCitations: Bool = true,
         sendAllDeepLink: Bool = false,
-        showAnsweredByAI: Bool = false
+        showAnsweredByAI: Bool = false,
+        enableTextToSpeech: Bool = false
     ) {
         self.enableRichContent = enableRichContent
         self.enableMarkdown = enableMarkdown
@@ -456,6 +460,7 @@ public struct FeaturesConfig: Sendable {
         self.enableCitations = enableCitations
         self.sendAllDeepLink = sendAllDeepLink
         self.showAnsweredByAI = showAnsweredByAI
+        self.enableTextToSpeech = enableTextToSpeech
     }
 }
 
@@ -684,7 +689,9 @@ enum SDKConfigurationParser {
                 sendAllDeepLink: featuresMap["send_all_deep_link"] as? Bool
                     ?? featuresMap["sendAllDeepLink"] as? Bool ?? false,
                 showAnsweredByAI: featuresMap["show_answered_by_ai"] as? Bool
-                    ?? featuresMap["showAnsweredByAI"] as? Bool ?? false
+                    ?? featuresMap["showAnsweredByAI"] as? Bool ?? false,
+                enableTextToSpeech: featuresMap["enable_text_to_speech"] as? Bool
+                    ?? featuresMap["enableTextToSpeech"] as? Bool ?? false
             ),
             localization: LocalizationConfig(
                 defaultLocale: localizationMap["default_locale"] as? String ?? "en",
