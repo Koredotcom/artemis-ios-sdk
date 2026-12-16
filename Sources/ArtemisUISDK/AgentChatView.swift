@@ -350,8 +350,8 @@ public struct AgentChatView: View {
         case .processing: return strings("Processing...")
         case .speaking: return strings("Speaking...")
         case .error:
-            switch model.voiceError {
-            case .microphoneDenied:
+            switch model.voiceError?.code {
+            case .micPermissionDenied:
                 return strings("Microphone access is off. Allow it in Settings to talk to the agent.")
             case .retryUnavailable:
                 return strings(

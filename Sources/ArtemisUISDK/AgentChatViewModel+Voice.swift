@@ -50,30 +50,33 @@ extension AgentChatViewModel {
 
     /// Starts a voice conversation when idle; otherwise ends it (including after an error).
     public func toggleVoiceConversation() {
-        guard voiceConversationAvailable else { return }
-        if voiceConversation.state == .idle {
+        guard voiceConversationAvailable, let client = voiceClient else { return }
+        if client.state == .idle {
             #if os(iOS)
                 cancelDictation()
             #endif
             suspendReadAloud()
-            Task { [weak self] in
+            Task { [weak client] in
                 // Failures are shown through the voice state and error.
-                try? await self?.voiceConversation.start()
+                try? await client?.start()
             }
         } else {
-            voiceConversation.stop()
+            client.stop()
         }
     }
 
     public func toggleVoiceMute() {
-        voiceConversation.toggleMute()
+        guard let client = voiceClient else { return }
+        voiceMuted = client.toggleMute()
     }
 
     /// Ends the voice conversation, if any.
     public func stopVoiceConversation() {
-        guard voiceConversation.state != .idle else { return }
-        voiceConversation.stop()
+        guard let client = voiceClient, client.state != .idle else { return }
+        client.stop()
     }
+
+    var isVoiceConversationActive: Bool { voiceClient?.isActive == true }
 
     func refreshVoiceConversationAvailability(_ sdk: AgentSDK) {
         #if os(iOS)
@@ -84,40 +87,47 @@ extension AgentChatViewModel {
         configureWidgetMode(widgetMode)
     }
 
-    func makeVoiceConversation() -> VoiceConversationClient {
-        let client = VoiceConversationClient(
-            send: { [weak self] message in
-                guard let sdk = self?.sdk else { throw AgentSDKError.notConnected }
-                try sdk.sendVoiceMessage(message)
-            },
-            sessionId: { [weak self] in self?.sdk?.getSessionId() },
-            isConnected: { [weak self] in self?.sdk?.isConnected() == true },
-            supportsAttemptIds: { [weak self] in self?.sdk?.supportsVoiceAttemptIds() == true },
-            requestPermission: {
-                #if os(iOS)
-                    return await VoiceConversationAudioEngine.requestMicrophonePermission()
-                #else
-                    return false
-                #endif
-            },
-            makeAudio: {
-                #if os(iOS)
-                    return VoiceConversationAudioEngine()
-                #else
-                    return nil
-                #endif
-            })
-        client.onChange = { [weak self, weak client] in
-            guard let self, let client else { return }
-            self.syncVoiceConversation(client)
-        }
-        return client
+    /// Creates the voice client for a new SDK with `AgentSDK.createVoiceClient(_:)`.
+    func attachVoiceClient(to sdk: AgentSDK) {
+        detachVoiceClient()
+        #if os(iOS)
+            guard sdk.configuration.features.enableSpeechToSpeech else { return }
+            let audio = VoiceConversationAudioEngine()
+            let client = sdk.createVoiceClient(audio)
+            // A phone call or an unusable audio route ends the conversation.
+            audio.onSystemInterruption = { [weak self] in self?.stopVoiceConversation() }
+            voiceClient = client
+            voiceEventCancellable = client.events.sink { [weak self, weak client] event in
+                guard let self, let client else { return }
+                self.handleVoiceEvent(event, from: client)
+            }
+        #endif
     }
 
-    private func syncVoiceConversation(_ client: VoiceConversationClient) {
-        if voiceState != client.state { voiceState = client.state }
-        if voiceTranscript != client.currentTranscript { voiceTranscript = client.currentTranscript }
+    /// Ends any conversation (sending `voice_stop`) and releases the voice client.
+    func detachVoiceClient() {
+        voiceClient?.dispose()
+        voiceClient = nil
+        voiceEventCancellable = nil
+        voiceState = .idle
+        voiceTranscript = ""
+        voiceError = nil
+    }
+
+    private func handleVoiceEvent(_ event: VoiceEvent, from client: VoiceClient) {
+        switch event {
+        case .stateChanged(let state, _):
+            voiceState = state
+            if state == .idle || state == .connecting { voiceError = nil }
+            voiceTranscript = client.info.currentTranscript
+        case .transcription, .transcriptionFinal:
+            voiceTranscript = client.info.currentTranscript
+        case .error(let error):
+            // A mid-call error is kept for the status line; the call carries on, as in the Web SDK.
+            voiceError = error
+        default:
+            break
+        }
         if voiceMuted != client.isMuted { voiceMuted = client.isMuted }
-        if voiceError != client.lastError { voiceError = client.lastError }
     }
 }

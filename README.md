@@ -344,9 +344,53 @@ the conversation stops with an error.
 Hosts that build their own UI on `AgentChatViewModel` can call
 `setInteractionMode(_:)`, `toggleVoiceConversation()`, `toggleVoiceMute()`, and
 `stopVoiceConversation()`, and observe `voiceConversationAvailable`,
-`interactionMode`, `voiceState`, `voiceTranscript`, and `voiceMuted`. Headless
-apps can use `AgentSDK.sendVoiceMessage(_:)`, `voiceFrames`, and
-`supportsVoiceAttemptIds()` directly.
+`interactionMode`, `voiceState`, `voiceTranscript`, and `voiceMuted`.
+
+#### Voice without the UI (Socket SDK)
+
+`AgentSDK.createVoiceClient(_:)` starts a real-time voice conversation on the
+chat connection, following the Web SDK `VoiceClient`. The chat UI uses the same
+client. The host app supplies the microphone and speaker as a
+`VoiceAudioDevice`. Capture and playback run together, so the device should
+cancel echo (on iOS, the `.voiceChat` audio session mode with voice processing).
+`enableSpeechToSpeech` must be on; otherwise `start()` fails with
+`VOICE_DISABLED`.
+
+```swift
+let voice = sdk.createVoiceClient(myAudioDevice)
+voice.events
+    .sink { event in
+        switch event {
+        case .stateChanged(let state, _): print("Voice: \(state)")
+        case .transcription(let text, _, _): print("User: \(text)")
+        case .statusUpdate(let text, _, _, _): print("Agent: \(text)")
+        case .error(let error): print("Voice failed: \(error.code)")
+        default: break
+        }
+    }
+    .store(in: &cancellables)
+try await voice.start()  // voice_start, then stream the microphone
+voice.toggleMute()       // a muted call sends no audio
+voice.stop()             // voice_stop
+```
+
+Each call carries a `voiceAttemptId` when the Runtime announces
+`voiceAttemptIds`. Older Runtimes are fenced instead, so a reply from a stopped
+call is never taken for a new one. If an older Runtime cannot confirm the
+previous call stopped, `start()` fails with `LEGACY_VOICE_RETRY_UNAVAILABLE`
+until the next connection. `start()` fails with `VOICE_START_TIMEOUT` if
+`voice_started` does not arrive within 5 seconds. Only one call can run on a
+connection at a time; a second client's `start()` fails with
+`VOICE_CONNECTION_BUSY`. A dropped socket or a new session ends the call without
+sending `voice_stop`, and the call never moves to the replacement socket. While
+a call is starting or live, `sendMessage` does not refresh a stale session
+(`session.stale_session_refresh_ms`), because a new socket would end the call. When
+the session shows activity updates, the client also emits `statusUpdate`,
+`statusClear`, and (if the activity policy allows thought summaries) `thought`
+events. Voice clients are disposed with the SDK.
+
+The lower-level `AgentSDK.sendVoiceMessage(_:)`, `voiceFrames`, and
+`supportsVoiceAttemptIds()` remain available.
 
 ### Built-in rich templates
 

@@ -164,7 +164,7 @@ enum VoiceFrameNormalizer {
         }
     }
 
-    private static func capabilities(_ value: Any?) -> VoiceSessionCapabilities? {
+    static func capabilities(_ value: Any?) -> VoiceSessionCapabilities? {
         guard let map = value as? [String: Any] else { return nil }
         return VoiceSessionCapabilities(
             localBargeIn: map["localBargeIn"] as? Bool == true,
@@ -173,4 +173,111 @@ enum VoiceFrameNormalizer {
             returnToParent: map["returnToParent"] as? Bool == true,
             activeAgentSync: map["activeAgentSync"] as? Bool == true)
     }
+}
+
+// MARK: - Voice client (AgentSDK.createVoiceClient)
+
+/// A voice call failure, matching the Web SDK's voice errors. `code` is stable; `message` is for logs.
+public struct VoiceError: Error, LocalizedError, Equatable, Sendable {
+    public struct Code: RawRepresentable, Hashable, Sendable, CustomStringConvertible {
+        public let rawValue: String
+        public init(rawValue: String) { self.rawValue = rawValue }
+        public var description: String { rawValue }
+
+        public static let notConnected = Code(rawValue: "VOICE_NOT_CONNECTED")
+        public static let invalidState = Code(rawValue: "VOICE_INVALID_STATE")
+        /// Another voice call already owns this connection.
+        public static let connectionBusy = Code(rawValue: "VOICE_CONNECTION_BUSY")
+        public static let micPermissionDenied = Code(rawValue: "VOICE_MIC_PERMISSION_DENIED")
+        /// Runtime did not answer `voice_start` within `VoiceClient.startTimeout`.
+        public static let startTimeout = Code(rawValue: "VOICE_START_TIMEOUT")
+        public static let serverError = Code(rawValue: "VOICE_SERVER_ERROR")
+        /// Runtime offered pipeline voice, which the SDK socket does not support.
+        public static let modeUnsupported = Code(rawValue: "VOICE_MODE_UNSUPPORTED")
+        /// An older Runtime cannot tell two voice attempts on one connection apart.
+        public static let retryUnavailable = Code(rawValue: "LEGACY_VOICE_RETRY_UNAVAILABLE")
+        public static let clientDisposed = Code(rawValue: "VOICE_CLIENT_DISPOSED")
+        public static let audioFailed = Code(rawValue: "VOICE_AUDIO_FAILED")
+        /// `FeaturesConfig.enableSpeechToSpeech` is off (iOS only).
+        public static let disabled = Code(rawValue: "VOICE_DISABLED")
+    }
+
+    public let code: Code
+    public let message: String
+
+    public init(code: Code, message: String) {
+        self.code = code
+        self.message = message
+    }
+
+    public var errorDescription: String? { message }
+
+    public static let connectionBusy = VoiceError(
+        code: .connectionBusy,
+        message: "Voice is already in use on this connection. Stop the current voice call before starting another.")
+    public static let clientDisposed = VoiceError(
+        code: .clientDisposed,
+        message: "This voice client was disposed. Create a new voice client to start another call.")
+    public static let retryUnavailable = VoiceError(
+        code: .retryUnavailable,
+        message:
+            "Voice cannot safely restart on this connection. Continue with text or explicitly start a new session to use voice again."
+    )
+}
+
+/// A summarized thought, when the session shows activity updates.
+public struct VoiceThought: Equatable, Sendable {
+    public let thought: String
+    public let reasoning: String
+    /// Empty unless the activity policy exposes tool names.
+    public let toolName: String
+    /// Empty unless the activity policy exposes agent names.
+    public let agent: String
+
+    public init(thought: String, reasoning: String = "", toolName: String = "", agent: String = "") {
+        self.thought = thought
+        self.reasoning = reasoning
+        self.toolName = toolName
+        self.agent = agent
+    }
+}
+
+/// A snapshot of a voice call, matching the Web SDK `VoiceInfo`.
+public struct VoiceInfo: Equatable, Sendable {
+    public let state: VoiceState
+    public let voiceMode: VoiceMode
+    public let isMuted: Bool
+    public let currentTranscript: String
+    /// Nil until the call asks for microphone access.
+    public let hasMicPermission: Bool?
+    public let capabilities: VoiceSessionCapabilities?
+}
+
+/// Events from a `VoiceClient`, matching the Web SDK `VoiceEvents`.
+public enum VoiceEvent: Equatable, Sendable {
+    case stateChanged(state: VoiceState, previousState: VoiceState)
+    /// The user's words while they speak (`isFinal` false) or once settled.
+    case transcription(text: String, isFinal: Bool, confidence: Double?)
+    /// The user's settled words for one turn.
+    case transcriptionFinal(text: String, confidence: Double)
+    case responseStart(messageId: String?)
+    case responseChunk(messageId: String?, text: String)
+    case responseEnd(messageId: String?, text: String)
+    /// The assistant started or stopped speaking.
+    case speakingChanged(Bool)
+    /// The call is connected and the microphone is live.
+    case ready
+    case error(VoiceError)
+    case micPermissionDenied
+    /// The user interrupted the assistant.
+    case bargeIn
+    /// Assistant audio from the realtime model (PCM16, 24 kHz, mono, little-endian).
+    case realtimeAudio(Data)
+    /// A user or assistant transcript from the realtime model.
+    case realtimeTranscript(text: String, role: VoiceTranscriptRole, isFinal: Bool)
+    /// A summarized thought, when the session shows activity updates.
+    case thought(VoiceThought)
+    /// A filler status line, when the session shows activity updates.
+    case statusUpdate(text: String, operation: String, fillerId: String?, turnId: String?)
+    case statusClear
 }

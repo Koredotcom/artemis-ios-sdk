@@ -536,7 +536,7 @@ public enum AgentChatUI {
     /// The user's words as the Runtime recognises them in the current voice conversation.
     @Published public internal(set) var voiceTranscript = ""
     @Published public internal(set) var voiceMuted = false
-    @Published var voiceError: VoiceConversationError?
+    @Published var voiceError: VoiceError?
     @Published public internal(set) var pendingAttachments: [ChatAttachment] = []
     @Published public internal(set) var attachmentDrafts: [AttachmentDraft] = []
     @Published public internal(set) var isUploadingAttachment = false
@@ -580,8 +580,8 @@ public enum AgentChatUI {
     private var readAloudRuntimeAvailable = false
     private var readAloudDisabledForSession = false
     var widgetMode: ChatWidgetMode = .unified
-    var voiceFrameCancellable: AnyCancellable?
-    lazy var voiceConversation = makeVoiceConversation()
+    var voiceClient: VoiceClient?
+    var voiceEventCancellable: AnyCancellable?
     private lazy var readAloud = ChatReadAloudQueue(
         send: { [weak self] frame in
             guard let sdk = self?.sdk else { return false }
@@ -1072,9 +1072,7 @@ public enum AgentChatUI {
             chatSpeechAvailabilityCancellable = created.chatSpeechAvailability.sink { [weak self] availability in
                 self?.handleChatSpeechAvailability(availability)
             }
-            voiceFrameCancellable = created.voiceFrames.sink { [weak self] frame in
-                self?.voiceConversation.handle(frame)
-            }
+            attachVoiceClient(to: created)
             refreshVoiceConversationAvailability(created)
             #if os(iOS)
                 contactCenterCancellable = created.contactCenterEvents.sink { [weak self] event in
@@ -1121,7 +1119,7 @@ public enum AgentChatUI {
         #if os(iOS)
             guard chatSpeechDictationAvailable, !dictationDisabledForSession,
                 dictationStatus == .idle, status == .connected,
-                contactCenterCall == nil, !voiceConversation.isActive, let sdk, sdk.isConnected()
+                contactCenterCall == nil, !isVoiceConversationActive, let sdk, sdk.isConnected()
             else { return }
 
             // Stop reading aloud before listening, and drop the first moments of
@@ -1574,7 +1572,7 @@ public enum AgentChatUI {
     /// the Runtime refuses read-aloud during a dictation.
     private func noteAssistantMessageFinal(_ message: Message) {
         // A voice conversation speaks its own replies.
-        guard readAloudAvailable, !voiceConversation.isActive, message.role == .assistant,
+        guard readAloudAvailable, !isVoiceConversationActive, message.role == .assistant,
             !message.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         else { return }
         #if os(iOS)
@@ -1712,7 +1710,8 @@ public enum AgentChatUI {
             cancelDictation()
         #endif
         readAloud.dispose()
-        voiceConversation.stop()
+        // Sends voice_stop before any end_session.
+        detachVoiceClient()
         connectionTask?.cancel()
         connectionTask = nil
         presenceTask?.cancel()
@@ -1737,7 +1736,6 @@ public enum AgentChatUI {
         chatCancellable = nil
         chatSpeechCancellable = nil
         chatSpeechAvailabilityCancellable = nil
-        voiceFrameCancellable = nil
         #if os(iOS)
             contactCenterCancellable = nil
         #endif
@@ -1799,8 +1797,8 @@ public enum AgentChatUI {
         case .disconnected(let reason):
             status = .notConnected
             isTyping = false
+            // The voice client ends its call itself when the socket closes.
             readAloud.stop(.disconnected)
-            voiceConversation.connectionLost()
             emitTypingUiEvent(false)
             cancelAllUploads()
             #if os(iOS)

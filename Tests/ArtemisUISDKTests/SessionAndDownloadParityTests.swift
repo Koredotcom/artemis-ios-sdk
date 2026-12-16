@@ -165,6 +165,41 @@ final class SessionAndDownloadParityTests: XCTestCase {
         } catch {}
         XCTAssertEqual(published, 1)
     }
+    /// Flutter 1.1.0: a token for another project is refused on every connect, not only the first.
+    @MainActor func testTokenForAnotherProjectIsRefusedOnEveryRequest() async throws {
+        var otherProject = tokenPayload()
+        otherProject["projectId"] = "other"
+        let http = session([otherProject, otherProject, tokenPayload()])
+        defer { http.invalidateAndCancel() }
+        let manager = TokenManager(
+            config: SDKConfiguration(
+                environment: "dev",
+                connection: ConnectionConfig(
+                    projectId: "p", endpoint: "https://fixture.invalid", apiKey: "public-fixture")), urlSession: http)
+        var published = 0
+        manager.onScopeChanged = { _ in published += 1 }
+        for attempt in 1...2 {
+            do {
+                _ = try await manager.getToken()
+                XCTFail("A token for another project must be refused (attempt \(attempt))")
+            } catch {
+                let cause = (error as? SdkStageError)?.cause ?? error
+                XCTAssertEqual(
+                    (cause as? TokenResponseValidationError)?.message,
+                    "Runtime returned an SDK session for a different project than the SDK config.")
+            }
+            // The refused token is never stored, so each attempt asks the Runtime again.
+            XCTAssertEqual(ParityHTTPProtocol.state.requests.count, attempt)
+            XCTAssertNil(manager.getScope())
+        }
+        XCTAssertEqual(published, 0)
+
+        let token = try await manager.getToken()
+        XCTAssertEqual(token, "fixture-token")
+        XCTAssertEqual(manager.getScope()?.projectId, "p")
+        XCTAssertEqual(published, 1)
+        XCTAssertTrue(ParityHTTPProtocol.state.requests.allSatisfy { $0.url!.path.hasSuffix("/init") })
+    }
     @MainActor func testExplicitEndRequestsNewSessionOnNextInitialization() async throws {
         let http = session([tokenPayload(), tokenPayload()])
         defer { http.invalidateAndCancel() }

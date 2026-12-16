@@ -23,6 +23,7 @@ public final class AgentSDK {
     private let chatSpeechAvailabilitySubject = PassthroughSubject<ChatSpeechAvailability, Never>()
     private let contactCenterEventSubject = PassthroughSubject<ContactCenterEvent, Never>()
     private let voiceFrameSubject = PassthroughSubject<VoiceServerFrame, Never>()
+    private var voiceClients: [VoiceClient] = []
 
     /// Delegate for receiving SDK and chat events on the main actor.
     public weak var delegate: AgentSDKDelegate?
@@ -64,6 +65,25 @@ public final class AgentSDK {
     /// voice conversation can start before the previous one's stop is confirmed.
     public func supportsVoiceAttemptIds() -> Bool {
         chatClient.supportsVoiceAttemptIds()
+    }
+
+    /// Create a real-time voice client on this SDK's chat connection.
+    ///
+    /// `audio` supplies the microphone and speaker (ArtemisUISDK provides one for iOS). Only one
+    /// voice call can run on a connection at a time; a second `VoiceClient.start()` fails with
+    /// `VoiceError.Code.connectionBusy`. `start()` fails with `.disabled` unless
+    /// `FeaturesConfig.enableSpeechToSpeech` is true. Clients are disposed with the SDK.
+    public func createVoiceClient(_ audio: VoiceAudioDevice) -> VoiceClient {
+        voiceClients.removeAll { $0.isDisposed }
+        let client = VoiceClient(
+            transport: sessionManager, audio: audio,
+            options: VoiceClient.Options(
+                enabled: config.features.enableSpeechToSpeech,
+                activityUpdates: config.features.enableActivityUpdates,
+                thoughts: config.chat.enableThoughts,
+                debug: config.debug.enabled))
+        voiceClients.append(client)
+        return client
     }
 
     /// Publisher for Contact Center call invitations, capabilities, and call lifecycle events.
@@ -182,6 +202,12 @@ public final class AgentSDK {
         }
     }
 
+    /// A stale session is refreshed on a new socket before sending, as the Flutter SDK's
+    /// `resume()` does, except while a voice call uses the socket: replacing it would end the call.
+    static func shouldRefreshStaleSession(staleAfterMs: Int, idleMs: Double, voiceCallActive: Bool) -> Bool {
+        staleAfterMs > 0 && idleMs > Double(staleAfterMs) && !voiceCallActive
+    }
+
     /// Disconnect from the platform.
     public func disconnect() {
         ArtemisLogger.info("Disconnecting from platform")
@@ -227,9 +253,10 @@ public final class AgentSDK {
         }
 
         do {
-            if config.session.staleSessionRefreshMs > 0,
-                Date().timeIntervalSince(sessionManager.lastActivity) * 1000
-                    > Double(config.session.staleSessionRefreshMs)
+            if Self.shouldRefreshStaleSession(
+                staleAfterMs: config.session.staleSessionRefreshMs,
+                idleMs: Date().timeIntervalSince(sessionManager.lastActivity) * 1000,
+                voiceCallActive: sessionManager.isVoiceCallActive)
             {
                 sessionManager.disconnect()
                 try await sessionManager.connect()
@@ -431,6 +458,9 @@ public final class AgentSDK {
 
     /// Dispose and clean up resources.
     public func dispose() {
+        let clients = voiceClients
+        voiceClients.removeAll()
+        for client in clients { client.dispose() }
         disconnect()
         sessionManager.dispose()
         sdkEventSubject.send(completion: .finished)

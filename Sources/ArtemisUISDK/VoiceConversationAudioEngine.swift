@@ -1,9 +1,13 @@
 import Foundation
 
-/// Converts microphone buffers to base64 PCM16 frames (mono, little-endian) at a target rate.
+#if canImport(ArtemisSocketSDK)
+    import ArtemisSocketSDK
+#endif
+
+/// Converts microphone buffers to PCM16 frames (mono, little-endian) at a target rate.
 /// Thread-safe: the audio thread appends, the main actor drains.
 final class VoicePCM16FrameEncoder: @unchecked Sendable {
-    let targetRate: Double
+    private(set) var targetRate: Double
     let frameSampleCount: Int
 
     private let lock = NSLock()
@@ -11,17 +15,18 @@ final class VoicePCM16FrameEncoder: @unchecked Sendable {
     private var position = 0.0
     private var previousSample: Float = 0
     private var currentFrame: [Int16] = []
-    private var frames: [String] = []
+    private var frames: [Data] = []
 
     init(targetRate: Double, frameSampleCount: Int) {
         self.targetRate = targetRate
         self.frameSampleCount = frameSampleCount
     }
 
-    func reset(sourceRate: Double) {
+    func reset(sourceRate: Double, targetRate: Double? = nil) {
         lock.lock()
         defer { lock.unlock() }
-        step = sourceRate / targetRate
+        if let targetRate { self.targetRate = targetRate }
+        step = sourceRate / self.targetRate
         position = 0
         previousSample = 0
         currentFrame.removeAll(keepingCapacity: true)
@@ -58,7 +63,7 @@ final class VoicePCM16FrameEncoder: @unchecked Sendable {
         previousSample = mono[length - 1]
     }
 
-    func drain() -> [String] {
+    func drain() -> [Data] {
         lock.lock()
         defer { lock.unlock() }
         let drained = frames
@@ -66,42 +71,45 @@ final class VoicePCM16FrameEncoder: @unchecked Sendable {
         return drained
     }
 
-    static func encode(_ samples: [Int16]) -> String {
+    static func encode(_ samples: [Int16]) -> Data {
         var bytes = Data(capacity: samples.count * 2)
         for sample in samples {
             let bits = UInt16(bitPattern: sample)
             bytes.append(UInt8(truncatingIfNeeded: bits))
             bytes.append(UInt8(truncatingIfNeeded: bits >> 8))
         }
-        return bytes.base64EncodedString()
+        return bytes
     }
 }
 
 #if os(iOS)
     import AVFoundation
 
-    /// Microphone capture and reply playback for a realtime voice conversation.
+    /// Microphone capture and reply playback for a realtime voice conversation (`VoiceAudioDevice`).
     ///
     /// One engine with voice processing does both, so the device's echo cancellation removes the
     /// agent's voice from the microphone (the Web SDK asks the browser for `echoCancellation`).
-    /// Capture is sent as 2,048-sample PCM16 frames at 24 kHz (about 85 ms), as in the Web SDK;
-    /// replies are PCM16 at 24 kHz.
-    @MainActor final class VoiceConversationAudioEngine: VoiceConversationAudio {
-        static let sampleRate = 24_000.0
+    /// Capture is delivered as 2,048-sample PCM16 frames (about 85 ms at 24 kHz), as in the Web SDK.
+    /// The audio session is configured when capture or playback starts and restored when both stop.
+    @MainActor final class VoiceConversationAudioEngine: VoiceAudioDevice {
         static let frameSampleCount = 2_048
 
-        var onSpeakingChange: ((Bool) -> Void)?
-        var onInterrupted: (() -> Void)?
+        /// The system took the audio session (a phone call, Siri, an alarm) or the new route could
+        /// not be used, so the conversation cannot continue.
+        var onSystemInterruption: (() -> Void)?
 
         private let engine = AVAudioEngine()
         private let player = AVAudioPlayerNode()
-        private let playbackFormat = AVAudioFormat(
-            commonFormat: .pcmFormatFloat32, sampleRate: VoiceConversationAudioEngine.sampleRate,
-            channels: 1, interleaved: false)
+        private var playbackFormat: AVAudioFormat?
+        private var captureSampleRate = Double(VoiceClient.realtimeSampleRate)
         private let encoder = VoicePCM16FrameEncoder(
-            targetRate: VoiceConversationAudioEngine.sampleRate,
+            targetRate: Double(VoiceClient.realtimeSampleRate),
             frameSampleCount: VoiceConversationAudioEngine.frameSampleCount)
-        private var onFrame: (@MainActor (String) -> Void)?
+        private var onAudio: (@MainActor (Data) -> Void)?
+        private var onSpeakingChange: (@MainActor (Bool) -> Void)?
+        private var onInterrupted: (@MainActor () -> Void)?
+        private var captureActive = false
+        private var playbackActive = false
         private var running = false
         private var tapInstalled = false
         private var playerAttached = false
@@ -114,32 +122,60 @@ final class VoicePCM16FrameEncoder: @unchecked Sendable {
         private var originalOptions: AVAudioSession.CategoryOptions = []
         private var observers: [NSObjectProtocol] = []
 
-        func start(onFrame: @escaping @MainActor (String) -> Void) async throws {
-            guard !running else { return }
-            self.onFrame = onFrame
+        // MARK: VoiceAudioDevice
+
+        func requestMicrophonePermission() async -> Bool {
             let session = AVAudioSession.sharedInstance()
-            originalCategory = session.category
-            originalMode = session.mode
-            originalOptions = session.categoryOptions
-            do {
-                try session.setCategory(
-                    .playAndRecord, mode: .voiceChat, options: [.defaultToSpeaker, .allowBluetoothHFP])
-                try session.setActive(true)
-                sessionActivated = true
-                // Echo cancellation, noise suppression and gain control for a hands-free call.
-                try? engine.inputNode.setVoiceProcessingEnabled(true)
-                try startEngine()
-                running = true
-                observeInterruptions()
-            } catch {
-                stop()
-                throw VoiceConversationError.audioFailed(error.localizedDescription)
+            switch session.recordPermission {
+            case .granted: return true
+            case .denied: return false
+            case .undetermined:
+                return await withCheckedContinuation { continuation in
+                    session.requestRecordPermission { continuation.resume(returning: $0) }
+                }
+            @unknown default: return false
             }
         }
 
-        func enqueue(_ pcm16: Data) {
+        func startPlayback(
+            sampleRate: Int, onSpeakingChange: @escaping @MainActor (Bool) -> Void,
+            onInterrupted: (@MainActor () -> Void)?
+        ) async throws {
+            playbackFormat = Self.playbackFormat(sampleRate: Double(sampleRate))
+            self.onSpeakingChange = onSpeakingChange
+            self.onInterrupted = onInterrupted
+            playbackActive = true
+            do {
+                try activate()
+            } catch {
+                try? stopPlayback()
+                throw error
+            }
+        }
+
+        func startCapture(sampleRate: Int, onAudio: @escaping @MainActor (Data) -> Void) async throws {
+            captureSampleRate = Double(sampleRate)
+            self.onAudio = onAudio
+            captureActive = true
+            do {
+                try activate()
+            } catch {
+                try? stopCapture()
+                throw error
+            }
+            let format = engine.inputNode.outputFormat(forBus: 0)
+            encoder.reset(sourceRate: format.sampleRate, targetRate: captureSampleRate)
+        }
+
+        func stopCapture() throws {
+            captureActive = false
+            onAudio = nil
+            shutdownIfIdle()
+        }
+
+        func enqueuePlayback(_ pcm16: Data) {
             let sampleCount = pcm16.count / 2
-            guard running, sampleCount > 0, let playbackFormat,
+            guard running, playbackActive, sampleCount > 0, let playbackFormat,
                 let buffer = AVAudioPCMBuffer(
                     pcmFormat: playbackFormat, frameCapacity: AVAudioFrameCount(sampleCount)),
                 let channel = buffer.floatChannelData?[0]
@@ -160,18 +196,55 @@ final class VoicePCM16FrameEncoder: @unchecked Sendable {
             setSpeaking(true)
         }
 
-        func interrupt() {
+        func interruptPlayback() {
             generation += 1
             pendingBuffers = 0
             if playerAttached { player.stop() }
             setSpeaking(false)
         }
 
-        func stop() {
+        func stopPlayback() throws {
+            interruptPlayback()
+            playbackActive = false
+            onSpeakingChange = nil
+            onInterrupted = nil
+            shutdownIfIdle()
+        }
+
+        // MARK: Engine
+
+        /// Configures the audio session and starts the engine once for capture and playback.
+        private func activate() throws {
+            guard !running else { return }
+            let session = AVAudioSession.sharedInstance()
+            originalCategory = session.category
+            originalMode = session.mode
+            originalOptions = session.categoryOptions
+            do {
+                try session.setCategory(
+                    .playAndRecord, mode: .voiceChat, options: [.defaultToSpeaker, .allowBluetoothHFP])
+                try session.setActive(true)
+                sessionActivated = true
+                // Echo cancellation, noise suppression and gain control for a hands-free call.
+                try? engine.inputNode.setVoiceProcessingEnabled(true)
+                try startEngine()
+                running = true
+                observeInterruptions()
+            } catch {
+                shutdown()
+                throw VoiceError(code: .audioFailed, message: error.localizedDescription)
+            }
+        }
+
+        private func shutdownIfIdle() {
+            guard !captureActive, !playbackActive else { return }
+            shutdown()
+        }
+
+        private func shutdown() {
             let wasRunning = running
             running = false
-            onFrame = nil
-            interrupt()
+            interruptPlayback()
             for observer in observers { NotificationCenter.default.removeObserver(observer) }
             observers.removeAll()
             if tapInstalled {
@@ -197,10 +270,13 @@ final class VoicePCM16FrameEncoder: @unchecked Sendable {
         private func startEngine() throws {
             let input = engine.inputNode
             let format = input.outputFormat(forBus: 0)
+            let playbackFormat =
+                playbackFormat ?? Self.playbackFormat(sampleRate: Double(VoiceClient.realtimeSampleRate))
             guard format.sampleRate > 0, format.channelCount > 0,
                 format.commonFormat == .pcmFormatFloat32, let playbackFormat
-            else { throw VoiceConversationError.audioFailed("This device cannot capture audio for voice") }
-            encoder.reset(sourceRate: format.sampleRate)
+            else { throw VoiceError(code: .audioFailed, message: "This device cannot capture audio for voice") }
+            self.playbackFormat = playbackFormat
+            encoder.reset(sourceRate: format.sampleRate, targetRate: captureSampleRate)
             if tapInstalled { input.removeTap(onBus: 0) }
             let encoder = encoder
             input.installTap(onBus: 0, bufferSize: 1_024, format: format) { [weak self] buffer, _ in
@@ -219,10 +295,11 @@ final class VoicePCM16FrameEncoder: @unchecked Sendable {
             try engine.start()
         }
 
-        /// Frames are drained in order, whichever task runs first.
+        /// Frames are drained in order, whichever task runs first. Nothing is sent before capture starts.
         private func deliverFrames() {
-            guard running, let onFrame else { return }
-            for frame in encoder.drain() { onFrame(frame) }
+            let frames = encoder.drain()
+            guard running, captureActive, let onAudio else { return }
+            for frame in frames { onAudio(frame) }
         }
 
         private func observeInterruptions() {
@@ -235,7 +312,7 @@ final class VoicePCM16FrameEncoder: @unchecked Sendable {
                 ) { [weak self] notification in
                     let rawType = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
                     guard rawType == AVAudioSession.InterruptionType.began.rawValue else { return }
-                    Task { @MainActor [weak self] in self?.onInterrupted?() }
+                    Task { @MainActor [weak self] in self?.systemInterrupted() }
                 })
             observers.append(
                 center.addObserver(
@@ -245,15 +322,21 @@ final class VoicePCM16FrameEncoder: @unchecked Sendable {
                 })
         }
 
+        private func systemInterrupted() {
+            guard running else { return }
+            onInterrupted?()
+            onSystemInterruption?()
+        }
+
         /// A route change (headphones, Bluetooth) stops the engine; keep the call going on the new route.
         private func restartAfterConfigurationChange() {
             guard running else { return }
-            interrupt()
+            interruptPlayback()
             do {
                 if engine.isRunning { engine.stop() }
                 try startEngine()
             } catch {
-                onInterrupted?()
+                systemInterrupted()
             }
         }
 
@@ -269,17 +352,8 @@ final class VoicePCM16FrameEncoder: @unchecked Sendable {
             onSpeakingChange?(value)
         }
 
-        static func requestMicrophonePermission() async -> Bool {
-            let session = AVAudioSession.sharedInstance()
-            switch session.recordPermission {
-            case .granted: return true
-            case .denied: return false
-            case .undetermined:
-                return await withCheckedContinuation { continuation in
-                    session.requestRecordPermission { continuation.resume(returning: $0) }
-                }
-            @unknown default: return false
-            }
+        private static func playbackFormat(sampleRate: Double) -> AVAudioFormat? {
+            AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: sampleRate, channels: 1, interleaved: false)
         }
     }
 #endif

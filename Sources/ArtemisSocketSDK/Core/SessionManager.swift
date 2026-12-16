@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 
 @MainActor protocol SessionManagerDelegate: AnyObject {
@@ -48,6 +49,14 @@ import Foundation
     private var continuation: CheckedContinuation<Void, Error>?
     private(set) var lastActivity = Date()
     weak var delegate: SessionManagerDelegate?
+
+    /// Physical socket identity; voice calls never move to a new socket.
+    private(set) var connectionGeneration = 0
+    private(set) var sessionCapabilities: [String: Any]?
+    private let voiceOwnership = VoiceConnectionOwnership()
+    private(set) var legacyVoiceFence = LegacyVoiceFence()
+    private let voiceMessageSubject = PassthroughSubject<TransportServerMessage, Never>()
+    private let connectionInvalidatedSubject = PassthroughSubject<VoiceConnectionInvalidated, Never>()
 
     init(config: SDKConfiguration, tokenManager: TokenManager, urlSession: URLSession = .shared) {
         self.config = config
@@ -183,6 +192,12 @@ import Foundation
         var request = URLRequest(url: url)
         request.setValue(WebSocketAuth.protocolHeaderValue(protocols), forHTTPHeaderField: "Sec-WebSocket-Protocol")
         let socket = urlSession.webSocketTask(with: request)
+        // Retire an old voice owner even if the previous close was never observed.
+        let previousGeneration = connectionGeneration
+        connectionGeneration += 1
+        invalidateVoiceOwnership(previousGeneration)
+        legacyVoiceFence.retire()
+        legacyVoiceFence = LegacyVoiceFence()
         webSocketTask = socket
         isSessionReady = false
         try await withCheckedThrowingContinuation { (pending: CheckedContinuation<Void, Error>) in
@@ -220,9 +235,15 @@ import Foundation
     }
 
     private func handle(_ message: TransportServerMessage) {
+        legacyVoiceFence.observe(message)
         if message.type == "session_start" {
             guard let id = message.raw["sessionId"] as? String, !id.isEmpty else { return }
+            // A changed logical session on the same socket cannot inherit voice.
+            let previousSessionId = sessionId
+            let sessionChanged = isSessionReady && previousSessionId != id
             sessionId = id
+            sessionCapabilities = message.raw["capabilities"] as? [String: Any]
+            if sessionChanged { invalidateVoiceSession(connectionGeneration, previousSessionId) }
             resolvedProjectId = message.raw["projectId"] as? String ?? tokenManager.getScope()?.projectId
             isSessionReady = true
             reconnectAttempts = 0
@@ -233,6 +254,7 @@ import Foundation
             continuation = nil
             // The capability frame must reach ChatClient before connected consumers can send.
             delegate?.sessionManager(self, didReceive: message)
+            voiceMessageSubject.send(message)
             delegate?.sessionManager(self, didChangeState: .connected)
             delegate?.sessionManagerDidConnect(self)
             scheduleRefresh()
@@ -240,6 +262,7 @@ import Foundation
             return
         }
         delegate?.sessionManager(self, didReceive: message)
+        voiceMessageSubject.send(message)
         if message.type == "session_end" {
             shouldReconnect = false
             disconnect()
@@ -251,6 +274,9 @@ import Foundation
         webSocketTask?.cancel(with: .goingAway, reason: nil)
         webSocketTask = nil
         isSessionReady = false
+        sessionCapabilities = nil
+        // A voice call ends with its socket; it never moves to the replacement.
+        if hadSocket { invalidateVoiceOwnership(connectionGeneration) }
         receiveTask?.cancel()
         receiveTask = nil
         readyTask?.cancel()
@@ -343,6 +369,50 @@ import Foundation
             return WebSocketAuth.buildTicketProtocols(ticket)
         }
         throw SessionManagerError.invalidTicketResponse
+    }
+}
+
+// MARK: - Voice transport
+
+extension SessionManager: VoiceSessionTransport {
+    var voiceMessages: AnyPublisher<TransportServerMessage, Never> { voiceMessageSubject.eraseToAnyPublisher() }
+
+    var connectionInvalidated: AnyPublisher<VoiceConnectionInvalidated, Never> {
+        connectionInvalidatedSubject.eraseToAnyPublisher()
+    }
+
+    func claimVoiceOwnership(generation: Int, sessionId: String?) -> VoiceReservation? {
+        guard isConnectionGenerationCurrent(generation), self.sessionId == sessionId else { return nil }
+        return voiceOwnership.claim(generation: generation, sessionId: sessionId)
+    }
+
+    func isVoiceOwnershipCurrent(_ reservation: VoiceReservation, generation: Int, sessionId: String?) -> Bool {
+        isConnectionGenerationCurrent(generation) && self.sessionId == sessionId
+            && voiceOwnership.owns(reservation, generation: generation, sessionId: sessionId)
+    }
+
+    func releaseVoiceOwnership(_ reservation: VoiceReservation) {
+        voiceOwnership.release(reservation)
+    }
+
+    /// True while a voice call, starting or live, uses the current socket. Replacing the socket
+    /// would end the call.
+    var isVoiceCallActive: Bool {
+        isConnected() && voiceOwnership.isHeld(generation: connectionGeneration)
+    }
+
+    private func isConnectionGenerationCurrent(_ generation: Int) -> Bool {
+        connectionGeneration == generation && isConnected()
+    }
+
+    fileprivate func invalidateVoiceOwnership(_ generation: Int) {
+        voiceOwnership.invalidate(generation: generation)
+        connectionInvalidatedSubject.send(.connection(generation))
+    }
+
+    fileprivate func invalidateVoiceSession(_ generation: Int, _ sessionId: String?) {
+        voiceOwnership.invalidate(generation: generation, sessionScoped: true, sessionId: sessionId)
+        connectionInvalidatedSubject.send(.session(generation, sessionId))
     }
 }
 
